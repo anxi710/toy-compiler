@@ -29,6 +29,11 @@ constexpr unsigned char CALLEE_SAVED_REG_CNT = 12;
 constexpr unsigned char AVAILABLE_REG_CNT =
   CALLER_SAVED_REG_CNT + CALLEE_SAVED_REG_CNT;
 
+// t6 is reserved for literals and stack addresses outside the I-type range.
+constexpr bool fitsImm(std::int64_t value) {
+  return -2048 <= value && value <= 2047;
+}
+
 inline int toIndex(Register r) {
   return static_cast<int>(r);
 }

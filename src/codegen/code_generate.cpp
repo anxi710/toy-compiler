@@ -2,6 +2,7 @@
 #include <ranges>
 
 #include "ast.hpp"
+#include "type.hpp"
 #include "panic.hpp"
 #include "asm_dbg.hpp"
 #include "ir_quad.hpp"
@@ -10,19 +11,14 @@
 
 namespace cg {
 
-CodeGenerator::CodeGenerator(std::ofstream &out,
-  sym::SymbolTable &symtab) : out(out), symtab(symtab)
-{
-  stackalloc = std::make_unique<StackAllocator>(out);
-  regalloc   = std::make_unique<RegAllocator>(out, *stackalloc);
-  memalloc   = std::make_unique<MemAllocator>(out, *regalloc, *stackalloc);
-}
+CodeGenerator::CodeGenerator(std::ostream &output, sym::SymbolTable &symtab)
+  : output(output), symtab(symtab) {}
 
 void
 CodeGenerator::generate(const ast::Prog &prog)
 {
-  std::println(out, "  .text");
-  std::println(out, "  .align 2\n");
+  std::println(output, "  .text");
+  std::println(output, "  .align 2\n");
 
   for (const auto &funcdecl : prog.decls) {
     generateFunc(funcdecl->ircode);
@@ -32,7 +28,13 @@ CodeGenerator::generate(const ast::Prog &prog)
 void
 CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
 {
+  out.str({});
+  bool terminated = false;
   for (const auto &code : funccode) {
+    if (terminated && code->op != ir::IROp::LABEL) {
+      continue;
+    }
+    terminated = code->op == ir::IROp::RETURN || code->op == ir::IROp::GOTO;
     DBG(out, "  # {}", code->str());
 
     switch (code->op) {
@@ -60,185 +62,114 @@ CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
 
     DBG(out, "");
   }
+
+  stackalloc.enterFunc(output);
+  output << out.view();
+  std::println(output, "1:");
+  stackalloc.retFunc(output);
 }
 
 void
 CodeGenerator::emitFunc(const ir::IRQuadPtr &code)
 {
-  std::println(out, ".global {}", code->label);
-  std::println(out, "{}:", code->label);
-  stackalloc->reset();
-  stackalloc->enterFunc();
-  regalloc->reset();
-  memalloc->reset();
+  std::println(output, ".global {}", code->label);
+  std::println(output, "{}:", code->label);
+  stackalloc.reset();
+  regalloc.reset();
+  memalloc.reset();
 
-  auto opt_func = symtab.lookupFunc(code->label);
-  CHECK(opt_func.has_value(), "can't find function symbol");
-  const auto &func = opt_func.value();
-  memalloc->allocArgv(func->argv);
+  auto func = symtab.lookupFunc(code->label);
+  CHECK(func.has_value(), "can't find function symbol");
+  memalloc.allocArgv((*func)->argv);
 }
 
 void
 CodeGenerator::emitRet(const ir::IRQuadPtr &code)
 {
-  if (code->arg1.value != nullptr) {
-    DBG(out, "  # prepare return value");
-    auto retval = code->arg1.value;
-    if (retval->isConst()) {
-      std::println(out, "  li a0, {}", retval->str());
-    } else {
-      auto opt_sym = memalloc->lookup(retval);
-      ASSERT_MSG(opt_sym.has_value(), "can't find this symbol");
-      const auto &symbol = opt_sym.value();
-      if (symbol->on_stack) {
-        std::println(out,
-          "  lw a0, {}(sp)",
-          stackalloc->offsetFromSP(symbol->stackloc)
-        );
-      } else {
-        std::println(out,
-          "  mv a0, {}",
-          symbol->regloc
-        );
-      }
-    }
+  if (auto value = code->arg1.value; value && value->type->kind != type::TypeKind::UNIT) {
+    memalloc.moveTo(Register::A0, value);
   }
-
-  stackalloc->retFunc();
-
-  std::println(out, "  ret");
+  std::println(out, "  j 1f");
+  regalloc.reset(); // No values flow from a return to the next label.
 }
 
 void
 CodeGenerator::emitAssign(const ir::IRQuadPtr &code)
 {
-  if (code->arg1.value->isConst()) {
-    auto dst = memalloc->alloc(code->dst.value, true);
-    std::println(out, "  li {}, {}", dst, code->arg1.value->str());
-    return;
+  const auto &dst = code->dst.value;
+  if (dst->type->kind != type::TypeKind::UNIT && dst != code->arg1.value) {
+    memalloc.moveTo(memalloc.write(dst), code->arg1.value);
   }
-
-  auto src = memalloc->alloc(code->arg1.value, false);
-  auto dst = memalloc->alloc(code->dst.value, true);
-
-  std::println(out, "  mv {}, {}", dst, src);
-
-  // DBG(out,
-  //   "  # {} reuses {}'s register",
-  //   code->dst.value->str(),
-  //   code->arg1.value->str()
-  // );
-  // memalloc->reuseReg(src, code->dst.value);
 }
 
+// Every edge into a basic block must agree on the locations of live values.
 void
 CodeGenerator::emitGoto(const ir::IRQuadPtr &code)
 {
+  regalloc.spillAll();
   std::println(out, "  j {}", code->label);
 }
 
 void
 CodeGenerator::emitBeqz(const ir::IRQuadPtr &code)
 {
-  auto cond = memalloc->alloc(code->arg1.value, false);
-  std::println(out, "  beq {}, x0, {}", cond, code->label);
+  regalloc.spillAll();
+  memalloc.moveTo(Register::A0, code->arg1.value);
+  std::println(out, "  beq a0, x0, {}", code->label);
 }
 
 void
 CodeGenerator::emitBnez(const ir::IRQuadPtr &code)
 {
-  auto cond = memalloc->alloc(code->arg1.value, false);
-  std::println(out, "  bne {}, x0, {}", cond, code->label);
+  regalloc.spillAll();
+  memalloc.moveTo(Register::A0, code->arg1.value);
+  std::println(out, "  bne a0, x0, {}", code->label);
 }
 
 void
 CodeGenerator::emitBge(const ir::IRQuadPtr &code)
 {
-  auto lhs = memalloc->alloc(code->arg1.value, false);
-  auto rhs = memalloc->alloc(code->arg2.value, false);
-
-  std::println(out, "  bge {}, {}, {}", lhs, rhs, code->label);
+  regalloc.spillAll();
+  memalloc.moveTo(Register::A0, code->arg1.value);
+  memalloc.moveTo(Register::A1, code->arg2.value);
+  std::println(out, "  bge a0, a1, {}", code->label);
 }
 
 void
 CodeGenerator::emitLabel(const ir::IRQuadPtr &code)
 {
+  regalloc.spillAll();
   std::println(out, "{}:", code->label);
 }
 
 void
 CodeGenerator::emitCall(const ir::IRQuadPtr &code)
 {
-  regalloc->spillCaller();
-
   auto params = code->elems
-    | std::views::transform([](const auto &elem) {
-        return elem.value;
-      })
+    | std::views::transform(&ir::Operand::value)
     | std::ranges::to<std::vector>();
-  memalloc->prepareParam(params);
+  memalloc.prepareParam(params);
 
   std::println(out, "  call {}", code->label);
-  memalloc->reuseReg(Register::A0, code->dst.value);
-}
-
-/**
- * NOTE: 由于 RISC-V 中只有 SLT, SLTI, SLTU, SLTIU 这四条比较指令
- *       因此对于其他的比较运算而言，我们需要基于这四条指令来生成
- *       Tips: 这里假设 a, b 都在寄存器中！
- *
- *       1. EQ (==)
- *          a == b
- *       => xor   t0,  a, b (t0 == 0 if a == b else t0 != 0)
- *          sltiu t0, t0, 1 (t0 < 1 if and only if t0 == 0)
- *
- *       2. NEQ (!=)
- *          a != b
- *       => xor  t0,  a,  b (t0 != 0 if a != b else t0 == 0)
- *          sltu t0, x0, t0 (x0 = 0 -> t1 = 0 < t0 -> t0 != 0)
- *
- *       3. GT (>)
- *          a > b
- *       => slt t0, b, a (t0 = b < a -> t0 = a > b)
- *
- *       4. GEQ (>=)
- *          a >= b
- *       => slt  t0,  a, b (t0 == 0 if b < a else t0 == 1)
- *          xori t0, t0, 1 (if t0 == 0 then t1 == 1 -> b < a -> a >= b)
- *
- *       5. LT (<)
- *          a < b
- *       => slt t0, a, b
- *
- *       6. LEQ (<=)
- *          a <= b
- *       => slt  t0, b,  a
- *          xori t0, t0, 1
- */
-
-static int
-getConstantVal(const sym::ValuePtr &val)
-{
-  auto constant = std::static_pointer_cast<sym::Constant>(val);
-  CHECK(constant != nullptr, "val isn't a const value");
-
-  if (std::holds_alternative<int>(constant->val)) {
-    return std::get<int>(constant->val);
+  if (auto value = code->dst.value; value && value->type->kind != type::TypeKind::UNIT) {
+    auto dst = memalloc.write(value);
+    if (dst != Register::A0) {
+      std::println(out, "  mv {}, a0", dst);
+    }
   }
-  return std::get<bool>(constant->val) ? 1 : 0;
 }
 
 static int
 calculateConst(ir::IROp op, const ir::Operand &arg1, const ir::Operand &arg2)
 {
-  auto lhs = getConstantVal(arg1.value);
-  auto rhs = getConstantVal(arg2.value);
+  std::int64_t lhs = getConstantVal(arg1.value);
+  std::int64_t rhs = getConstantVal(arg2.value);
 
   switch (op) {
     case ir::IROp::ADD: return lhs  + rhs;
     case ir::IROp::SUB: return lhs  - rhs;
     case ir::IROp::MUL: return lhs  * rhs;
-    case ir::IROp::DIV: return lhs  / rhs;
+    case ir::IROp::DIV: return rhs == 0 ? -1 : lhs / rhs; // Match RV64IM divw.
     case ir::IROp::EQ:  return static_cast<int>(lhs == rhs);
     case ir::IROp::NEQ: return static_cast<int>(lhs != rhs);
     case ir::IROp::GT:  return static_cast<int>(lhs  > rhs);
@@ -255,23 +186,25 @@ calculateConst(ir::IROp op, const ir::Operand &arg1, const ir::Operand &arg2)
 void
 CodeGenerator::emitBinary(const ir::IRQuadPtr &code)
 {
-  if (code->arg1.isConst() && code->arg2.isConst()) {
+  bool lhsConst = code->arg1.isConst();
+  bool rhsConst = code->arg2.isConst();
+  if (lhsConst && rhsConst) {
     auto res = calculateConst(code->op, code->arg1, code->arg2);
-
-    auto dst = memalloc->alloc(code->dst.value, true);
-
-    std::println(out, "  li {}, {}", dst, res);
+    std::println(out, "  li {}, {}", memalloc.write(code->dst.value), res);
     return;
   }
 
-  if (code->arg1.isConst() || code->arg2.isConst()) {
-    emitImmBinary(code);
-    return;
+  auto lhs = lhsConst ? Register::T6 : memalloc.read(code->arg1.value);
+  auto rhs = rhsConst ? Register::T6 : memalloc.read(code->arg2.value, lhs);
+  // Spilling a source for dst is safe because write does not reload its old value.
+  auto dst = memalloc.write(code->dst.value);
+  if (lhsConst || rhsConst) {
+    if (emitImmBinary(code, lhsConst ? rhs : lhs, dst)) {
+      return;
+    }
+    auto literal = lhsConst ? code->arg1.value : code->arg2.value;
+    memalloc.moveTo(Register::T6, literal);
   }
-
-  auto lhs = memalloc->alloc(code->arg1.value, false);
-  auto rhs = memalloc->alloc(code->arg2.value, false);
-  auto dst = memalloc->alloc(code->dst.value, true);
 
   switch (code->op) {
     case ir::IROp::ADD: emitAdd(lhs, rhs, dst); return;
@@ -291,86 +224,63 @@ CodeGenerator::emitBinary(const ir::IRQuadPtr &code)
   }
 }
 
-void
-CodeGenerator::emitImmBinary(const ir::IRQuadPtr &code)
+bool
+CodeGenerator::emitImmBinary(const ir::IRQuadPtr &code, Register src, Register dst)
 {
-  Register lhs;
-  int rhs;
+  using enum ir::IROp;
+  bool left = code->arg1.isConst();
+  std::int64_t imm = getConstantVal(left ? code->arg1.value : code->arg2.value);
+  auto op = code->op;
+  if (op == SUB && !left) {
+    imm = -imm;
+    op = ADD;
+  }
+  if (!fitsImm(imm)) {
+    return false;
+  }
 
-  if (code->arg1.isConst()) {
-    lhs = memalloc->alloc(code->arg2.value, false);
-    rhs = getConstantVal(code->arg1.value);
+  if (op == ADD) {
+    std::println(out, "  addiw {}, {}, {}", dst, src, imm);
+  } else if (op == EQ || op == NEQ) {
+    std::println(out, "  xori {}, {}, {}", dst, src, imm);
+    if (op == EQ) {
+      std::println(out, "  sltiu {}, {}, 1", dst, dst);
+    } else {
+      std::println(out, "  sltu {}, x0, {}", dst, dst);
+    }
+  } else if (left ? (op == GT || op == LEQ) : (op == LT || op == GEQ)) {
+    std::println(out, "  slti {}, {}, {}", dst, src, imm);
+    if (op == LEQ || op == GEQ) {
+      std::println(out, "  xori {}, {}, 1", dst, dst);
+    }
   } else {
-    lhs = memalloc->alloc(code->arg1.value, false);
-    rhs = getConstantVal(code->arg2.value);
+    return false;
   }
-
-  auto dst = memalloc->alloc(code->dst.value, true);
-
-  switch (code->op) {
-    case ir::IROp::ADD: emitImmAdd(lhs, rhs, dst); return;
-    case ir::IROp::SUB: emitImmSub(lhs, rhs, dst); return;
-    case ir::IROp::MUL: emitImmMul(lhs, rhs, dst); return;
-    case ir::IROp::DIV: emitImmDiv(lhs, rhs, dst); return;
-    case ir::IROp::EQ:  emitImmEq(lhs, rhs, dst);  return;
-    case ir::IROp::NEQ: emitImmNeq(lhs, rhs, dst); return;
-    case ir::IROp::GT:
-      if (code->arg2.isConst()) {
-        emitImmGt(lhs, rhs, dst);
-      } else {
-        emitImmLt(lhs, rhs, dst);
-      }
-      return;
-    case ir::IROp::GEQ:
-      if (code->arg2.isConst()) {
-        emitImmGeq(lhs, rhs, dst);
-      } else {
-        emitImmLeq(lhs, rhs, dst);
-      }
-      return;
-    case ir::IROp::LT:
-      if (code->arg2.isConst()) {
-        emitImmLt(lhs, rhs, dst);
-      } else {
-        emitImmGt(lhs, rhs, dst);
-      }
-      return;
-    case ir::IROp::LEQ:
-      if (code->arg2.isConst()) {
-        emitImmLeq(lhs, rhs, dst);
-      } else {
-        emitImmGeq(lhs, rhs, dst);
-      }
-      return;
-    default:
-      UNREACHABLE(
-        std::format("invalid operator {}", ir::irop2str(code->op))
-      );
-  }
+  return true;
 }
 
 void
 CodeGenerator::emitAdd(Register lhs, Register rhs, Register dst)
 {
-  std::println(out, "  add {}, {}, {}", dst, lhs, rhs);
+  std::println(out, "  addw {}, {}, {}", dst, lhs, rhs);
 }
 
 void
 CodeGenerator::emitSub(Register lhs, Register rhs, Register dst)
 {
-  std::println(out, "  sub {}, {}, {}", dst, lhs, rhs);
+  std::println(out, "  subw {}, {}, {}", dst, lhs, rhs);
 }
 
 void
 CodeGenerator::emitMul(Register lhs, Register rhs, Register dst)
 {
-  std::println(out, "  mul {}, {}, {}", dst, lhs, rhs);
+  std::println(out, "  mulw {}, {}, {}", dst, lhs, rhs);
 }
 
 void
 CodeGenerator::emitDiv(Register lhs, Register rhs, Register dst)
 {
-  std::println(out, "  div {}, {}, {}", dst, lhs, rhs);
+  std::println(out, "  divw {}, {}, {}", dst, lhs, rhs);
 }
 
 void
@@ -410,75 +320,6 @@ void
 CodeGenerator::emitLeq(Register lhs, Register rhs, Register dst)
 {
   std::println(out, "  slt {}, {}, {}", dst, rhs, lhs);
-  std::println(out, "  xori {}, {}, 1", dst, dst);
-}
-
-void
-CodeGenerator::emitImmAdd(Register lhs, int rhs, Register dst)
-{
-  std::println(out, " addi {}, {}, {}", dst, lhs, rhs);
-}
-
-void
-CodeGenerator::emitImmSub(Register lhs, int rhs, Register dst)
-{
-  int neg_rhs = -rhs;
-  std::println(out, "  addi {}, {}, {}", dst, lhs, neg_rhs);
-}
-
-void
-CodeGenerator::emitImmMul(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  li {}, {}", dst, rhs);
-  std::println(out, "  mul {}, {}, {}", dst, lhs, dst);
-}
-
-void
-CodeGenerator::emitImmDiv(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  li {}, {}", dst, rhs);
-  std::println(out, "  div {}, {}, {}", dst, lhs, dst);
-}
-
-void
-CodeGenerator::emitImmEq(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  xor {}, {}, {}", dst, lhs, rhs);
-  std::println(out, "  sltiu {}, {}, 1", dst, dst);
-}
-
-void
-CodeGenerator::emitImmNeq(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  xori {}, {}, {}", dst, lhs, rhs);
-  std::println(out, "  sltu {}, x0, {}", dst, dst);
-}
-
-void
-CodeGenerator::emitImmGt(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  li {}, {}", dst, rhs);
-  std::println(out, "  slt {}, {}, {}", dst, dst, lhs);
-}
-
-void
-CodeGenerator::emitImmGeq(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  slti {}, {}, {}", dst, lhs, rhs);
-  std::println(out, "  xori {}, {}, 1", dst, dst);
-}
-
-void
-CodeGenerator::emitImmLt(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  slti {}, {}, {}", dst, lhs, rhs);
-}
-
-void
-CodeGenerator::emitImmLeq(Register lhs, int rhs, Register dst)
-{
-  std::println(out, "  li {}, {}", dst, rhs);
-  std::println(out, "  slt {}, {}, {}", dst, dst, lhs);
   std::println(out, "  xori {}, {}, 1", dst, dst);
 }
 
