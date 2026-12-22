@@ -25,9 +25,8 @@ ERRORS = {
 # xfail-unsupported requires the lexer to reject '&' in a reference.
 UNSUPPORTED = {"6-2.rs": "UnknownToken"}
 
-# The backend lacks array and tuple operations. 3-1_3 triggers a stack
-# allocation assertion when compiling calls to a function that returns unit.
-IR_ONLY = {"8-1.rs", "8-2.rs", "9-1.rs", "9-2.rs", "redefine.rs", "3-1_3.rs"}
+# The backend lacks array and tuple operations.
+IR_ONLY = {"8-1.rs", "8-2.rs", "9-1.rs", "9-2.rs", "redefine.rs"}
 
 SYNTAX_ERRORS = {
     "missing-brace": "fn f() {",
