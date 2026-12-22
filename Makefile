@@ -15,8 +15,10 @@ ifeq ($(VERBOSE), 1)
 CXXFLAGS += -DVERBOSE
 endif
 
-# Compilers
-CXX := clang++
+# Prefer Clang over Make's built-in g++, but respect CXX overrides.
+ifeq ($(origin CXX),default)
+CXX := $(or $(shell command -v clang++),g++)
+endif
 
 # Directories
 TARGET_EXEC := toy_compiler
@@ -53,10 +55,12 @@ $(BUILD_DIR)/ast/accept.o: $(SRC_DIR)/ast/accept.cpp
 $(SRC_DIR)/ast/accept.cpp: $(SRC_DIR)/generate_accept.pl
 	perl $< > $@
 
-.PHONY: all verbose bear clean clean-all
+.PHONY: all test verbose bear clean clean-all
 
-all:
-	$(MAKE) -j
+all: $(BUILD_DIR)/$(TARGET_EXEC)
+
+test: all
+	python3 scripts/run_tests.py
 
 verbose:
 	@VERBOSE=1 $(MAKE) all

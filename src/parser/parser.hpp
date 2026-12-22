@@ -53,9 +53,7 @@ class Parser {
 public:
   Parser(lex::Lexer &lexer, SemanticIRBuilder &builder,
     err::ErrReporter &reporter
-  ) : lexer(lexer), builder(builder), reporter(reporter) {
-    advance(); // 初始化，使 current 指向第一个 token
-  }
+  ) : lexer(lexer), builder(builder), reporter(reporter) {}
   ~Parser() = default;
 
 public:
@@ -67,7 +65,9 @@ private:
   bool match(lex::TokenType type);
   bool check(lex::TokenType type) const;
   bool checkAhead(lex::TokenType type);
+  [[noreturn]] void unexpected(const std::string &msg);
   void consume(lex::TokenType type, const std::string &msg);
+  int parseInt();
 
   auto parseID() -> std::pair<std::string, util::Position>;
   auto parseInnerVarDecl() -> std::tuple<bool, std::string, util::Position>;

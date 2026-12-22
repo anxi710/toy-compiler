@@ -2,6 +2,7 @@
 #include <string>
 
 #include "ir_quad.hpp"
+#include "panic.hpp"
 
 namespace ir {
 
@@ -18,6 +19,7 @@ irop2str(const IROp &op)
   IROP_LIST(TRANSFORM)
 #undef TRANSFORM
   } // end of switch
+  UNREACHABLE("unknown IR operator");
 }
 
 static std::string
@@ -84,6 +86,7 @@ IRQuad::str() const
       );
     }
   } // end of switch
+  UNREACHABLE("unknown IR operator");
 }
 
 } // namespace ir

@@ -20,8 +20,8 @@ public:
   Compiler(const std::string &file);
 
 public:
-  void generateIR(const std::string &file, bool print = true);
-  void generateAssemble(const std::string &file);
+  bool generateIR(const std::string &file, bool print = true);
+  bool generateAssemble(const std::string &file);
 
 private:
   ast::ProgPtr ast_root = nullptr;
