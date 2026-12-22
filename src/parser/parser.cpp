@@ -249,7 +249,14 @@ Parser::parseFuncHeaderDecl()
 
   auto [funcname, declpos] = parseID();
 
-  builder.ctx->enterFunc(funcname, declpos); // 必须先进入作用域！！！
+  if (!builder.ctx->enterFunc(funcname, declpos)) {
+    reporter.report(
+      err::SemErrType::DUPLICATE_FUNC,
+      std::format("函数 '{}' 已定义", funcname),
+      declpos, "global"
+    );
+    throw ParseError{};
+  }
 
   consume(TokenType::LPAREN, "Expect '('");
 
@@ -318,17 +325,20 @@ Parser::parseArg()
 ast::Type
 Parser::parseType()
 {
-  // Type -> i32
+  // Type -> i32 | bool
   //       | [ Type ; <NUM> ]
   //       | ( Type (, Type)* )
 
   ast::Type type;
   type.pos = cur.pos; // 避免在类型系统中引入 util::Position
 
-  // i32
-  if (check(TokenType::I32)) {
-    advance();
+  if (match(TokenType::I32)) {
     type.type = type::TypeFactory::INT_TYPE;
+    return type;
+  }
+
+  if (match(TokenType::BOOL)) {
+    type.type = type::TypeFactory::BOOL_TYPE;
     return type;
   }
 
@@ -595,6 +605,8 @@ Parser::parseExpr()
       return parseCmpExpr(assign_elem == nullptr ? expr : assign_elem);
     }
     case TokenType::INT:
+    case TokenType::TRUE:
+    case TokenType::FALSE:
     case TokenType::LPAREN:
     case TokenType::LBRACK:
       return parseCmpExpr();
@@ -615,7 +627,7 @@ Parser::parseRetExpr()
   consume(TokenType::RETURN, "Expect 'return'");
 
   std::optional<ast::ExprPtr> retval = std::nullopt;
-  if (!check(TokenType::SEMICOLON)) {
+  if (!check(TokenType::SEMICOLON) && !check(TokenType::RBRACE)) {
     retval = parseExpr();
   }
 
@@ -1107,7 +1119,7 @@ Parser::parseTupElems()
 ast::ExprPtr
 Parser::parseElement(std::optional<ast::ExprPtr> expr)
 {
-  // Element -> Number
+  // Element -> Number | true | false
   //          | Value
   //          | AssignElem
 
@@ -1115,8 +1127,17 @@ Parser::parseElement(std::optional<ast::ExprPtr> expr)
     return expr.value();
   }
 
-  // Number -> <NUM>
   util::Position pos = cur.pos;
+  if (check(TokenType::TRUE) || check(TokenType::FALSE)) {
+    // Number 只存整数，用类型区分布尔字面量和整数 0、1。
+    auto num = std::make_shared<ast::Number>(check(TokenType::TRUE));
+    num->pos = pos;
+    num->type.type = type::TypeFactory::BOOL_TYPE;
+    advance();
+    builder.build(*num);
+    return num;
+  }
+
   if (check(TokenType::INT)) {
     auto num = std::make_shared<ast::Number>(parseInt());
     num->pos = pos;

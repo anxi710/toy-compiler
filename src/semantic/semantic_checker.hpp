@@ -51,6 +51,7 @@ public:
 
 private:
   void checkInit(ast::Expr &expr);
+  void checkReturnType(const ast::Type &actual, util::Position pos);
   void checkCondition(ast::Expr &cond, util::Position pos);
 
 private:

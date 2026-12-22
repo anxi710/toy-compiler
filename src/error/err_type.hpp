@@ -13,6 +13,7 @@ class ErrReporter;
 // 词法错误码
 enum class LexErrType : std::uint8_t {
   UNKNOWN_TOKEN, // 未知的 token
+  UNTERMINATED_BLOCK_COMMENT, // 块注释未闭合
 };
 
 // 语法错误码
@@ -36,6 +37,7 @@ enum class ParErrType : std::uint8_t {
   _(NON_COMPUTABLE_TYPES, "Non-ComputableTypes", "左值和右值的类型不可进行算术运算") \
   _(RETTYPE_MISMATCH, "FuncReturnMismatch", "函数返回值类型不匹配") \
   _(CALL_UNDECLARED_FUNC, "UndefinedFunction", "函数未定义") \
+  _(DUPLICATE_FUNC, "DuplicateFunction", "函数重复定义") \
   _(ARG_CNT_MISMATCH, "ArgMismatch", "函数参数个数不匹配") \
   _(ARG_TYPE_MISMATCH, "ArgTypeMismatch", "函数参数类型不匹配") \
   _(MISSING_ELSE, "MissingElse", "if 表达式缺少 else 分支") \

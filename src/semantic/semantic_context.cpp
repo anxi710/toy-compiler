@@ -8,17 +8,21 @@
 
 namespace sem {
 
-void
+bool
 SemanticContext::enterFunc(const std::string &name, util::Position pos) {
-  curfunc = std::make_shared<sym::Function>();
+  auto func = std::make_shared<sym::Function>();
   // 注意：形参列表和返回类型此时还未设置！
-  curfunc->pos = pos;
-  curfunc->name = name;
+  func->pos = pos;
+  func->name = name;
 
-  symtab.declareFunc(name, curfunc);
+  if (!symtab.declareFunc(name, func)) {
+    return false;
+  }
+  curfunc = std::move(func);
   symtab.enterScope(name, true);
   scopenum = 0;
   scopestack.emplace_back(Scope::Kind::FUNC, name);
+  return true;
 }
 
 // 统一的进入作用域函数，参数决定作用域类型

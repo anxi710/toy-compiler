@@ -83,6 +83,21 @@ inferType(const ast::Type &type)
 }
 
 void
+SemanticChecker::checkReturnType(const ast::Type &actual, util::Position pos)
+{
+  const auto &expected = ctx.getCurFuncType();
+  if (expected != actual.type) {
+    reporter.report(
+      err::SemErrType::RETTYPE_MISMATCH,
+      std::format("返回类型 {} 与函数 {} 声明的 {} 不一致",
+        actual.str(), ctx.getCurFuncName(), expected->str()
+      ),
+      pos, ctx.getCurScopeName()
+    );
+  }
+}
+
+void
 SemanticChecker::visit(ast::FuncDecl &fdecl)
 {
   // 检查函数体中是否有 return 表达式
@@ -101,6 +116,8 @@ SemanticChecker::visit(ast::FuncDecl &fdecl)
       fdecl.pos,
       ctx.getCurScopeName()
     );
+  } else if (!fdecl.body->has_ret && fdecl.body->type.type != type::TypeFactory::UNIT_TYPE) {
+    checkReturnType(fdecl.body->type, fdecl.body->stmts.back()->pos);
   }
 
   ctx.resetTempCnt();
@@ -228,37 +245,17 @@ SemanticChecker::visit(ast::ExprStmt &estmt)
 void
 SemanticChecker::visit(ast::RetExpr &rexpr)
 {
-  auto curfuncname = ctx.getCurFuncName();
-  auto curfunctype = ctx.getCurFuncType();
   if (auto retval = rexpr.retval.value_or(nullptr); retval) {
-    // return Expr
     if (retval->is_var) {
-      // 检查该变量是否已经初始化
       checkInit(*retval);
     }
-
-    if (curfunctype != retval->type.type) {
-      // 返回值表达式的类型与函数返回值类型不匹配
-      reporter.report(
-        err::SemErrType::RETTYPE_MISMATCH,
-        std::format("返回类型 {} 与函数 {} 声明的 {} 不一致",
-          retval->type.str(),
-          curfuncname,
-          curfunctype->str()
-        ),
-        rexpr.pos, ctx.getCurScopeName()
-      );
-    }
-  } else {
-    // return
-    if (!type::typeEquals(curfunctype, type::TypeFactory::UNIT_TYPE)) {
-      // 函数返回类型非空但是返回语句无返回值
-      reporter.report(
-        err::SemErrType::MISSING_RETVAL,
-        std::format("函数 '{}' 需要返回值，return 却没有返回", curfuncname),
-        rexpr.pos, ctx.getCurScopeName()
-      );
-    }
+    checkReturnType(retval->type, rexpr.pos);
+  } else if (!type::typeEquals(ctx.getCurFuncType(), type::TypeFactory::UNIT_TYPE)) {
+    reporter.report(
+      err::SemErrType::MISSING_RETVAL,
+      std::format("函数 '{}' 需要返回值，return 却没有返回", ctx.getCurFuncName()),
+      rexpr.pos, ctx.getCurScopeName()
+    );
   }
 
   // return expression 使用的是副作用
@@ -664,9 +661,13 @@ SemanticChecker::visit(ast::BracketExpr &bexpr)
 void
 SemanticChecker::visit(ast::Number &num)
 {
-  num.symbol = ctx.declareConst(num.value, num.pos);
+  if (num.type.type == type::TypeFactory::BOOL_TYPE) {
+    num.symbol = ctx.declareConst(num.value != 0, num.pos);
+  } else {
+    num.symbol = ctx.declareConst(num.value, num.pos);
+  }
   num.res_mut = false;
-  num.type = ast::Type{type::TypeFactory::INT_TYPE};
+  num.type = ast::Type{num.symbol->type};
 }
 
 void
@@ -727,7 +728,7 @@ SemanticChecker::visit(ast::CallExpr &cexpr)
     if (aparam_types[i] != fparam_types[i]) {
       // 使用 type::TypePtr 裸指针进行相等判断，避免 Any Type 泄露导致判断错误
       reporter.report(
-        err::SemErrType::ARG_CNT_MISMATCH,
+        err::SemErrType::ARG_TYPE_MISMATCH,
         std::format(
           "第 {} 个参数形参类型为 {}，但实参类型为 {}",
           i + 1,

@@ -45,7 +45,7 @@ public:
   void enterScope(const std::string &name, bool create);
   void exitScope();
 
-  void declareFunc(const std::string &fname, FunctionPtr func);
+  [[nodiscard]] bool declareFunc(const std::string &fname, FunctionPtr func);
   void declareVal(const std::string &vname, ValuePtr val);
   void declareConst(const std::string &cname, ConstantPtr con);
 
