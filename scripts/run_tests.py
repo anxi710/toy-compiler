@@ -25,8 +25,8 @@ ERRORS = {
 # xfail-unsupported requires the lexer to reject '&' in a reference.
 UNSUPPORTED = {"6-2.rs": "UnknownToken"}
 
-# The backend lacks array and tuple operations.
-IR_ONLY = {"8-1.rs", "8-2.rs", "9-1.rs", "9-2.rs", "redefine.rs"}
+# All supported fixtures now test both IR and assembly output generation.
+IR_ONLY = set()
 
 SYNTAX_ERRORS = {
     "missing-brace": "fn f() {",
