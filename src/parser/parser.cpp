@@ -32,12 +32,16 @@
  * The parser maintains lookahead tokens and supports context-sensitive parsing
  * for constructs such as function arguments, block expressions, and control flow.
  */
+#include <charconv>
+
 #include "panic.hpp"
 #include "parser.hpp"
 
 using namespace lex;
 
 namespace par {
+
+struct ParseError {};
 
 /**
  * @brief  获取下一个 token
@@ -51,8 +55,7 @@ Parser::nextToken()
   if (auto token = lexer.nextToken(); token.has_value()) {
     return token.value();
   }
-  // 如果识别到未知 token，则发生了词法分析错误，且需要立即终止
-  err::terminate(reporter);
+  throw ParseError{};
 }
 
 /**
@@ -113,6 +116,13 @@ Parser::checkAhead(TokenType type)
   return la.has_value() && la.value().type == type;
 }
 
+void
+Parser::unexpected(const std::string &msg)
+{
+  reporter.report(err::ParErrType::UNEXPECT_TOKEN, msg, cur.pos, cur.value);
+  throw ParseError{};
+}
+
 /**
  * @brief 按指定类型消耗一个 token
  * @param type TokenType（指定的 token 类型）
@@ -121,14 +131,24 @@ Parser::checkAhead(TokenType type)
 void
 Parser::consume(TokenType type, const std::string &msg)
 {
-  if (!match(type)) { // 并不会杀死进程
-    reporter.report(
-      err::ParErrType::UNEXPECT_TOKEN,
-      msg,
-      cur.pos,
-      cur.value
-    );
+  if (!match(type)) {
+    unexpected(msg);
   }
+}
+
+int
+Parser::parseInt()
+{
+  if (!check(TokenType::INT)) {
+    unexpected("Expect an integer");
+  }
+  int value;
+  auto first = cur.value.data();
+  if (std::from_chars(first, first + cur.value.size(), value).ec != std::errc{}) {
+    unexpected("Integer out of range");
+  }
+  advance();
+  return value;
 }
 
 /**
@@ -136,8 +156,9 @@ Parser::consume(TokenType type, const std::string &msg)
  * @return 解析到的 ast::Prog 结点指针
  */
 ast::ProgPtr
-Parser::parseProgram()
+Parser::parseProgram() try
 {
+  advance();
   // Prog -> (FuncDecl)*
 
   // 循环解析函数声明
@@ -146,10 +167,17 @@ Parser::parseProgram()
     decls.push_back(parseFuncDecl());
   }
 
+  if (!check(TokenType::END)) {
+    unexpected("Expect 'fn'");
+  }
+
   // 检查 Prog 的语义、拼接各函数的中间代码
   auto prog = std::make_shared<ast::Prog>(decls);
   builder.build(*prog);
   return prog;
+} catch (const ParseError &) {
+  // 语法错误后不再向语义分析器传递不完整的结点
+  return nullptr;
 }
 
 /**
@@ -311,11 +339,7 @@ Parser::parseType()
 
     consume(TokenType::SEMICOLON, "Expect ';'");
 
-    int elemcnt = 0;
-    if (check(TokenType::INT)) {
-      elemcnt = std::stoi(cur.value);
-    }
-    consume(TokenType::INT, "Expect <NUM>");
+    int elemcnt = parseInt();
     consume(TokenType::RBRACK, "Expect ']'");
 
     type.type = builder.ctx->produceArrType(elemcnt, elemtype);
@@ -365,8 +389,7 @@ Parser::parseType()
     return type;
   }
 
-  //TODO: error report
-  UNREACHABLE("unreachable point");
+  unexpected("Expect a type");
 }
 
 /**
@@ -383,7 +406,7 @@ Parser::parseStmtBlockExpr()
 
   // (stmt)*
   std::vector<ast::StmtPtr> stmts;
-  while (!check(TokenType::RBRACE)) {
+  while (!check(TokenType::RBRACE) && !check(TokenType::END)) {
     stmts.push_back(parseStmt());
   }
 
@@ -486,15 +509,14 @@ Parser::parseExprStmt()
     expr->used_as_stmt = false;
     advance();
   } else {
-    if (check(TokenType::RBRACE)) {
+    if (check(TokenType::RBRACE) || check(TokenType::END)) {
       expr_stmt->is_last = true;
       expr->used_as_stmt = false;
     } else {
       if (expr->is_ctlflow) {
         expr->used_as_stmt = true;
       } else {
-        //TODO: expect ';'!!!
-        std::println(stderr, "parseExprStmt(): Expect ';'");
+        reporter.report(err::ParErrType::UNEXPECT_TOKEN, "Expect ';'", cur.pos, cur.value);
         expr->used_as_stmt = false;
       }
     }
@@ -576,9 +598,7 @@ Parser::parseExpr()
     case TokenType::LPAREN:
     case TokenType::LBRACK:
       return parseCmpExpr();
-    default:
-      // TODO: unexpected token!
-      UNREACHABLE("parseExpr()");
+    default: unexpected("Expect an expression");
   }
 }
 
@@ -752,16 +772,10 @@ Parser::parseTupAcc(ast::ExprPtr val)
   consume(TokenType::DOT, "Expect '.'");
 
   // Number -> <NUM>
-  ast::NumberPtr idx = nullptr;
   util::Position idxpos = cur.pos;
-  if (check(TokenType::INT)) {
-    idx = std::make_shared<ast::Number>(std::stoi(cur.value));
-    idx->pos = idxpos;
-    builder.build(*idx);
-  } else {
-    // TODO: Error!
-  }
-  consume(TokenType::INT, "Expect <NUM>");
+  auto idx = std::make_shared<ast::Number>(parseInt());
+  idx->pos = idxpos;
+  builder.build(*idx);
 
   auto tacc = std::make_shared<ast::TupAcc>(val, idx);
   tacc->kind = ast::AssignElem::Kind::TUPACC;
@@ -824,10 +838,8 @@ tokenType2CmpOper(TokenType type)
     case TokenType::LEQ: return ast::CmpOper::LEQ;
     case TokenType::GT:  return ast::CmpOper::GT;
     case TokenType::LT:  return ast::CmpOper::LT;
-    default:
+    default: UNREACHABLE("unreachable point");
   }
-
-  UNREACHABLE("unreachable point");
 }
 
 /**
@@ -844,10 +856,8 @@ tokenType2AriOper(TokenType type)
     case TokenType::MINUS: return ast::AriOper::SUB;
     case TokenType::MUL:   return ast::AriOper::MUL;
     case TokenType::DIV:   return ast::AriOper::DIV;
-    default:
+    default: UNREACHABLE("unreachable point");
   }
-
-  UNREACHABLE("unreachable point");
 }
 
 /**
@@ -1107,10 +1117,8 @@ Parser::parseElement(std::optional<ast::ExprPtr> expr)
 
   // Number -> <NUM>
   util::Position pos = cur.pos;
-  std::string value = cur.value;
   if (check(TokenType::INT)) {
-    advance();
-    auto num = std::make_shared<ast::Number>(std::stoi(value));
+    auto num = std::make_shared<ast::Number>(parseInt());
     num->pos = pos;
     builder.build(*num);
     return num;
@@ -1178,24 +1186,13 @@ Parser::parseIfExpr()
 
   builder.ctx->enterIf();
 
-  ast::StmtBlockExprPtr body;
+  auto body = parseStmtBlockExpr();
   sym::TempPtr temp_val = nullptr;
-  if (!check(TokenType::LBRACE)) {
-    // TODO: 缺少一个 body!
-    std::println(stderr, "缺少语句块，如果这是语句块，考虑在前面添加一个判断条件");
-
-    std::vector<ast::StmtPtr> stmts{};
-    body = std::make_shared<ast::StmtBlockExpr>(stmts);
-  } else {
-    body = parseStmtBlockExpr();
-
-    if (body->type.type != type::TypeFactory::UNIT_TYPE) {
-      temp_val = builder.ctx->produceTemp(pos, body->type.type);
-      builder.ctx->setCurCtxSymbol(temp_val);
-    }
+  if (body->type.type != type::TypeFactory::UNIT_TYPE) {
+    temp_val = builder.ctx->produceTemp(pos, body->type.type);
+    builder.ctx->setCurCtxSymbol(temp_val);
   }
   builder.ctx->exitSymtabScope();
-
 
   // ElseClause -> else if Expr StmtBlockExpr ElseClause
   //             | else StmtBlockExpr
@@ -1232,28 +1229,13 @@ Parser::parseElseClause()
 
   // (if Expr)?
   std::optional<ast::ExprPtr> cond = std::nullopt;
-  ast::StmtBlockExprPtr body;
-  if (check(TokenType::IF)) {
-    advance();
+  if (match(TokenType::IF)) {
     cond = parseExpr();
-
-    builder.ctx->enterElse();
-    if (!check(TokenType::LBRACE)) {
-      // TODO: 缺少一个 body!
-      std::println(stderr, "缺少语句块，如果这是语句块，考虑在前面添加一个判断条件");
-
-      std::vector<ast::StmtPtr> stmts{};
-      body = std::make_shared<ast::StmtBlockExpr>(stmts);
-    } else {
-      body = parseStmtBlockExpr();
-    }
-    builder.ctx->exitSymtabScope();
-  } else {
-    // StmtBlockExpr
-    builder.ctx->enterElse();
-    body = parseStmtBlockExpr();
-    builder.ctx->exitSymtabScope();
   }
+
+  builder.ctx->enterElse();
+  auto body = parseStmtBlockExpr();
+  builder.ctx->exitSymtabScope();
 
   auto else_clause = std::make_shared<ast::ElseClause>(cond, body);
   else_clause->pos = pos;
@@ -1274,16 +1256,7 @@ Parser::parseWhileLoopExpr()
 
   builder.ctx->enterWhile();
 
-  ast::StmtBlockExprPtr body;
-  if (!check(TokenType::LBRACE)) {
-    // TODO: 缺少一个 body!
-    std::println(stderr, "缺少语句块，如果这是语句块，考虑在前面添加一个判断条件");
-
-    std::vector<ast::StmtPtr> stmts{};
-    body = std::make_shared<ast::StmtBlockExpr>(stmts);
-  } else {
-    body = parseStmtBlockExpr();
-  }
+  auto body = parseStmtBlockExpr();
 
   auto while_loop = std::make_shared<ast::WhileLoopExpr>(cond, body);
   while_loop->is_ctlflow = true;
@@ -1314,16 +1287,7 @@ Parser::parseForLoopExpr()
   consume(TokenType::IN, "Expect 'in'");
 
   ast::ExprPtr iterexpr = parseIterable();
-  ast::StmtBlockExprPtr body;
-  if (!check(TokenType::LBRACE)) {
-    // TODO: 缺少一个 body!
-    std::println(stderr, "缺少语句块，如果这是语句块，考虑在前面添加一个可迭代对象");
-
-    std::vector<ast::StmtPtr> stmts{};
-    body = std::make_shared<ast::StmtBlockExpr>(stmts);
-  } else {
-    body = parseStmtBlockExpr();
-  }
+  auto body = parseStmtBlockExpr();
 
   auto for_loop =
     std::make_shared<ast::ForLoopExpr>(mut, name, iterexpr, body);

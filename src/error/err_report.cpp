@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "err_report.hpp"
+#include "panic.hpp"
 
 namespace err {
 
@@ -22,6 +23,10 @@ static inline constexpr std::string BLUE   = "\033[1;34m";
 void
 ErrReporter::displaySrc(const util::Position &pos) const
 {
+  if (pos.row >= text.size()) { // 文件末尾
+    return;
+  }
+
   std::ostringstream oss;
   oss << std::format("{:<3}", pos.row + 1);
 
@@ -119,6 +124,7 @@ displaySemErrType(SemErrType type)
     SEMANTIC_ERROR_LIST(CASE_ERR)
 #undef CASE_ERR
   }
+  UNREACHABLE("unknown semantic error type");
 }
 
 /**
@@ -229,7 +235,7 @@ ErrReporter::displayErrs() const
 
   // 输出错误总数
   std::cerr << RED << "Error" << RESET;
-  std::println(": {} errors emitted", errs.size());
+  std::println(stderr, ": {} errors emitted", errs.size());
 }
 
 /**

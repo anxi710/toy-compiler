@@ -1,9 +1,9 @@
 #include <print>
 #include <fstream>
+#include <iterator>
 #include <sstream>
-#include <filesystem>
+#include <stdexcept>
 
-#include "panic.hpp"
 #include "preproc.hpp"
 #include "ir_quad.hpp"
 #include "compiler.hpp"
@@ -14,20 +14,18 @@ namespace cpr {
 Compiler::Compiler(const std::string &file)
 {
   // 读取输入文件
-  std::ifstream in;
-  in.open(file);
+  std::ifstream in(file);
   if (!in) {
-    UNREACHABLE("无法打开输入文件");
+    throw std::runtime_error(std::format("无法打开输入文件: {}", file));
   }
 
-  std::ostringstream oss;
-  oss << in.rdbuf();
+  std::string source{std::istreambuf_iterator<char>(in), {}};
 
   // 初始化错误报告器
-  reporter = std::make_unique<err::ErrReporter>(oss.str()); // 保留原始文本信息
+  reporter = std::make_unique<err::ErrReporter>(source); // 保留原始文本信息
 
   // 删除注释
-  std::istringstream iss{preproc::removeAnnotations(oss.str())};
+  std::istringstream iss{preproc::removeAnnotations(source)};
 
   std::string line{};
   std::vector<std::string> text{};
@@ -36,7 +34,7 @@ Compiler::Compiler(const std::string &file)
   }
 
   if (!iss.eof()) {
-    UNREACHABLE("编译器初始化时，文件读取错误");
+    throw std::runtime_error("编译器初始化时，文件读取错误");
   }
 
   // 初始化各组件
@@ -46,72 +44,79 @@ Compiler::Compiler(const std::string &file)
   this->parser  = std::make_unique<par::Parser>(*lexer, *builder, *reporter);
 }
 
+static bool
+finishOutput(std::ofstream &out, const std::string &filename)
+{
+  out.close();
+  if (!out) {
+    std::println(stderr, "无法写入输出文件: {}", filename);
+  }
+  return out.good();
+}
+
 /**
  * @brief 生成中间代码
  * @param file 输出文件名（不带后缀）
  */
-void
+bool
 Compiler::generateIR(const std::string &file, bool print)
 {
-  // 准备输出文件流
-  std::string base = file.empty() ? "output" : file;
-  std::string filename = std::format("{}.ir", base);
-  std::ofstream out;
-  out.open(filename);
-  if (!out) {
-    UNREACHABLE("无法打开输出文件（.ir）");
-  }
-
   // 一遍扫描、语法制导地生成中间代码
   ast_root = parser->parseProgram();
-
-#ifdef DEBUG
-  std::ofstream out_sym;
-  out_sym.open("symbol.txt");
-  if (!out_sym) {
-    UNREACHABLE("无法打开输出文件（symbol.txt）");
-  }
-  symtab->dump(out_sym);
-#endif
-
-  // 如果扫描过程中发现了错误，则打印错误并退出
   if (reporter->hasErrs()) {
     reporter->displayErrs();
-    std::filesystem::remove(filename);
-    return;
+    return false;
   }
 
-  if (print) {
-    // pretty print
-    for (const auto &code : ast_root->ircode) {
-      std::string idxstr =
-        (code->op == ir::IROp::LABEL || code ->op == ir::IROp::FUNC)
-        ? "" : "  ";
-      std::println(out, "{}{}", idxstr, code->str());
-    }
-  } else {
-    std::filesystem::remove(filename);
+#ifdef DEBUG
+  std::ofstream out_sym("symbol.txt");
+  if (!out_sym) {
+    std::println(stderr, "无法打开输出文件: symbol.txt");
+    return false;
   }
+  symtab->dump(out_sym);
+  if (!finishOutput(out_sym, "symbol.txt")) {
+    return false;
+  }
+#endif
+
+  if (!print) {
+    return true;
+  }
+
+  std::string filename = (file.empty() ? "output" : file) + ".ir";
+  std::ofstream out(filename);
+  if (!out) {
+    std::println(stderr, "无法打开输出文件: {}", filename);
+    return false;
+  }
+
+  for (const auto &code : ast_root->ircode) {
+    std::string idxstr =
+      (code->op == ir::IROp::LABEL || code->op == ir::IROp::FUNC)
+      ? "" : "  ";
+    std::println(out, "{}{}", idxstr, code->str());
+  }
+  return finishOutput(out, filename);
 }
 
-void
+bool
 Compiler::generateAssemble(const std::string &file)
 {
-  // 准备输出文件流
-  std::string base = file.empty() ? "output" : file;
-  std::string filename = std::format("{}.s", base);
-  std::ofstream out;
-  out.open(filename);
-  if (!out) {
-    UNREACHABLE("无法打开输出文件（.s）");
+  if (reporter->hasErrs() || (!ast_root && !generateIR(file, false))) {
+    return false;
   }
 
-  if (ast_root == nullptr) {
-    generateIR(file, false);
+  std::string filename = (file.empty() ? "output" : file) + ".s";
+  std::ofstream out(filename);
+  if (!out) {
+    std::println(stderr, "无法打开输出文件: {}", filename);
+    return false;
   }
 
   cg::CodeGenerator codegen{out, *symtab};
   codegen.generate(*ast_root);
+  return finishOutput(out, filename);
 }
 
 } // namespace cpr

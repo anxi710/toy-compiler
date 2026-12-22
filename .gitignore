@@ -13,6 +13,7 @@
 !src/**/*.hpp
 !src/**/*.inl
 !Makefile
+!scripts/run_tests.py
 !note/*.md
 !note/**/*.png
 !docs/*.pdf

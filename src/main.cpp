@@ -1,6 +1,7 @@
 #include <getopt.h>
 
 #include <print>
+#include <stdexcept>
 
 #include "compiler.hpp"
 
@@ -118,18 +119,21 @@ argumentParsing(int argc, char *argv[])
  * @details 初始化 compiler 并调用其提供的函数完成任务
  */
 int
-main(int argc, char *argv[])
+main(int argc, char *argv[]) try
 {
   auto [flag_ir, flag_asm, in_file, out_file] = argumentParsing(argc, argv);
 
   cpr::Compiler compiler(in_file);
 
-  if (flag_ir) {
-    compiler.generateIR(out_file);
+  if (flag_ir && !compiler.generateIR(out_file)) {
+    return 1;
   }
-  if (flag_asm) {
-    compiler.generateAssemble(out_file);
+  if (flag_asm && !compiler.generateAssemble(out_file)) {
+    return 1;
   }
 
   return 0;
+} catch (const std::runtime_error &err) {
+  std::println(stderr, "{}", err.what());
+  return 1;
 }

@@ -399,6 +399,7 @@ cmpOp2IROp(ast::CmpOper op)
     case ast::CmpOper::LT:  return IROp::LT;
     case ast::CmpOper::LEQ: return IROp::LEQ;
   }
+  UNREACHABLE("unknown comparison operator");
 }
 
 void
@@ -430,6 +431,7 @@ ariOp2IROp(ast::AriOper op)
     case ast::AriOper::MUL: return IROp::MUL;
     case ast::AriOper::DIV: return IROp::DIV;
   }
+  UNREACHABLE("unknown arithmetic operator");
 }
 
 void
