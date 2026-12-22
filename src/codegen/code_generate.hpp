@@ -2,7 +2,7 @@
 
 #include <memory>
 #include <vector>
-#include <fstream>
+#include <sstream>
 
 #include "mem_alloc.hpp"
 #include "reg_alloc.hpp"
@@ -23,7 +23,7 @@ namespace cg {
 
 class CodeGenerator {
 public:
-  CodeGenerator(std::ofstream &out, sym::SymbolTable &symtab);
+  CodeGenerator(std::ostream &output, sym::SymbolTable &symtab);
 
 public:
   void generate(const ast::Prog &prog);
@@ -42,7 +42,7 @@ private:
   void emitCall(const ir::IRQuadPtr &code);
 
   void emitBinary(const ir::IRQuadPtr &code);
-  void emitImmBinary(const ir::IRQuadPtr &code);
+  bool emitImmBinary(const ir::IRQuadPtr &code, Register src, Register dst);
   inline void emitAdd(Register lhs, Register rhs, Register dst);
   inline void emitSub(Register lhs, Register rhs, Register dst);
   inline void emitMul(Register lhs, Register rhs, Register dst);
@@ -53,23 +53,14 @@ private:
   inline void emitGeq(Register lhs, Register rhs, Register dst);
   inline void emitLt(Register lhs, Register rhs, Register dst);
   inline void emitLeq(Register lhs, Register rhs, Register dst);
-  inline void emitImmAdd(Register lhs, int rhs, Register dst);
-  inline void emitImmSub(Register lhs, int rhs, Register dst);
-  inline void emitImmMul(Register lhs, int rhs, Register dst);
-  inline void emitImmDiv(Register lhs, int rhs, Register dst);
-  inline void emitImmEq(Register lhs, int rhs, Register dst);
-  inline void emitImmNeq(Register lhs, int rhs, Register dst);
-  inline void emitImmGt(Register lhs, int rhs, Register dst);
-  inline void emitImmGeq(Register lhs, int rhs, Register dst);
-  inline void emitImmLt(Register lhs, int rhs, Register dst);
-  inline void emitImmLeq(Register lhs, int rhs, Register dst);
-private:
-  std::ofstream &out;
-  sym::SymbolTable &symtab;
 
-  std::unique_ptr<StackAllocator> stackalloc;
-  std::unique_ptr<RegAllocator>   regalloc;
-  std::unique_ptr<MemAllocator>   memalloc;
+private:
+  std::ostream &output;
+  sym::SymbolTable &symtab;
+  std::ostringstream out;
+  StackAllocator stackalloc;
+  RegAllocator regalloc{out, stackalloc};
+  MemAllocator memalloc{out, regalloc, stackalloc};
 };
 
 } // namespace cg
