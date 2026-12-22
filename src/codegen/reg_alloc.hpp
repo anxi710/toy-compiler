@@ -14,6 +14,7 @@ struct Symbol {
   std::optional<Register> reg;
   int stackloc = -1;
   bool dirty = false;
+  bool indirect = false; // A saved element address occupies a doubleword.
 };
 
 class RegAllocator {
@@ -23,11 +24,11 @@ public:
 
   void reset();
   Register alloc(Symbol &symbol, std::optional<Register> avoid = {});
+  void spill(Register reg);
   void spillCaller();
   void spillAll();
 
 private:
-  void spill(Register reg);
   Register choose(std::optional<Register> avoid);
 
   std::ostream &out;

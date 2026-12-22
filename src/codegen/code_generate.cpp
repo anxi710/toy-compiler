@@ -1,5 +1,7 @@
 #include <print>
 #include <ranges>
+#include <stdexcept>
+#include <unordered_set>
 
 #include "ast.hpp"
 #include "type.hpp"
@@ -28,6 +30,21 @@ CodeGenerator::generate(const ast::Prog &prog)
 void
 CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
 {
+  // ASSIGN to an access temporary writes through it. Follow nested accesses
+  // backwards so a[i].field keeps the address of the original element.
+  std::unordered_set<sym::ValuePtr> lvalues;
+  for (const auto &code : funccode | std::views::reverse) {
+    if (!code->dst.value || code->dst.value->kind != sym::Value::Kind::TEMP) {
+      continue; // An INDEX into a for-loop variable copies the element.
+    }
+    if (code->op == ir::IROp::ASSIGN) {
+      lvalues.insert(code->dst.value);
+    } else if ((code->op == ir::IROp::INDEX || code->op == ir::IROp::DOT)
+               && lvalues.contains(code->dst.value)) {
+      lvalues.insert(code->arg1.value);
+    }
+  }
+
   out.str({});
   bool terminated = false;
   for (const auto &code : funccode) {
@@ -44,6 +61,12 @@ CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
       case ir::IROp::GT:  case ir::IROp::GEQ:
       case ir::IROp::LT:  case ir::IROp::LEQ:
         emitBinary(code);
+        break;
+      case ir::IROp::MAKE_ARR: case ir::IROp::MAKE_TUP:
+        emitMake(code);
+        break;
+      case ir::IROp::INDEX: case ir::IROp::DOT:
+        emitAccess(code, lvalues.contains(code->dst.value));
         break;
       case ir::IROp::ASSIGN: emitAssign(code); break;
       case ir::IROp::GOTO:   emitGoto(code);   break;
@@ -80,13 +103,21 @@ CodeGenerator::emitFunc(const ir::IRQuadPtr &code)
 
   auto func = symtab.lookupFunc(code->label);
   CHECK(func.has_value(), "can't find function symbol");
-  memalloc.allocArgv((*func)->argv);
+  returnType = (*func)->type;
+  memalloc.allocArgv(**func);
 }
 
 void
 CodeGenerator::emitRet(const ir::IRQuadPtr &code)
 {
-  if (auto value = code->arg1.value; value && value->type->kind != type::TypeKind::UNIT) {
+  const auto &value = code->arg1.value;
+  if (isAggregate(returnType) || (value && isAggregate(value->type))) {
+    // An unchecked implicit return must never overrun the caller's buffer.
+    if (!value || value->type != returnType) {
+      throw std::runtime_error(std::format("Aggregate return type mismatch in {}", code->label));
+    }
+    memalloc.returnAggregate(value);
+  } else if (value && value->type->kind != type::TypeKind::UNIT) {
     memalloc.moveTo(Register::A0, value);
   }
   std::println(out, "  j 1f");
@@ -97,8 +128,80 @@ void
 CodeGenerator::emitAssign(const ir::IRQuadPtr &code)
 {
   const auto &dst = code->dst.value;
-  if (dst->type->kind != type::TypeKind::UNIT && dst != code->arg1.value) {
-    memalloc.moveTo(memalloc.write(dst), code->arg1.value);
+  const auto &src = code->arg1.value;
+  if (dst->type->kind == type::TypeKind::UNIT || dst == src) {
+    return;
+  }
+  if (isAggregate(dst->type) || memalloc.indirect(dst)) {
+    memalloc.store(dst, src);
+  } else {
+    memalloc.moveTo(memalloc.write(dst), src);
+  }
+}
+
+void
+CodeGenerator::emitMake(const ir::IRQuadPtr &code)
+{
+  // The IR builds each literal in a fresh temporary before assignment.
+  int offset = 0;
+  for (const auto &elem : code->elems) {
+    if (elem.value && elem.value->type->kind != type::TypeKind::UNIT) {
+      memalloc.store(code->dst.value, elem.value, offset);
+      offset += layoutSize(elem.value->type);
+    }
+  }
+  CHECK(offset == layoutSize(code->dst.value->type), "inconsistent aggregate layout");
+}
+
+void
+CodeGenerator::emitAccess(const ir::IRQuadPtr &code, bool lvalue)
+{
+  const auto &base = code->arg1.value;
+  const auto &index = code->arg2.value;
+  const auto &dst = code->dst.value;
+  if (code->op == ir::IROp::INDEX && base->type->size() != 0
+      && base->type->getElemType() != dst->type) {
+    throw std::runtime_error("Array element type does not match the index result");
+  }
+  const int size = layoutSize(dst->type);
+  memalloc.address(Register::T1, base);
+  if (code->op == ir::IROp::INDEX && !index->isConst()) {
+    regalloc.spill(Register::T0);
+    memalloc.moveTo(Register::T0, index);
+    std::println(out, "  li t6, {}", base->type->size());
+    std::println(out, "  bltu t0, t6, 3f");
+    std::println(out, "  ebreak");
+    std::println(out, "3:");
+    std::println(out, "  li t6, {}", size);
+    std::println(out, "  mul t0, t0, t6");
+    std::println(out, "  add t1, t1, t0");
+  } else {
+    int idx = getConstantVal(index);
+    int offset = 0;
+    if (idx < 0 || idx >= base->type->size()) {
+      std::println(out, "  ebreak");
+    } else if (code->op == ir::IROp::DOT) {
+      for (int i = 0; i < idx; ++i) {
+        offset += layoutSize(base->type->getElemType(i));
+      }
+    } else {
+      offset = idx * size;
+    }
+    if (offset && fitsImm(offset)) {
+      std::println(out, "  addi t1, t1, {}", offset);
+    } else if (offset) {
+      std::println(out, "  li t6, {}", offset);
+      std::println(out, "  add t1, t1, t6");
+    }
+  }
+
+  if (lvalue) {
+    memalloc.saveAddress(dst, Register::T1);
+  } else if (isAggregate(dst->type)) {
+    memalloc.address(Register::T0, dst);
+    memalloc.copy(size);
+  } else if (size) {
+    std::println(out, "  lw {}, 0(t1)", memalloc.write(dst));
   }
 }
 
@@ -148,10 +251,11 @@ CodeGenerator::emitCall(const ir::IRQuadPtr &code)
   auto params = code->elems
     | std::views::transform(&ir::Operand::value)
     | std::ranges::to<std::vector>();
-  memalloc.prepareParam(params);
+  memalloc.prepareParam(params, code->dst.value);
 
   std::println(out, "  call {}", code->label);
-  if (auto value = code->dst.value; value && value->type->kind != type::TypeKind::UNIT) {
+  const auto &value = code->dst.value;
+  if (value && !isAggregate(value->type) && value->type->kind != type::TypeKind::UNIT) {
     auto dst = memalloc.write(value);
     if (dst != Register::A0) {
       std::println(out, "  mv {}, a0", dst);

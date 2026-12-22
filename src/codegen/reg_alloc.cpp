@@ -55,7 +55,7 @@ RegAllocator::spill(Register reg)
     return;
   }
   if (owner->stackloc < 0) {
-    owner->stackloc = stackalloc.spill();
+    owner->stackloc = stackalloc.alloc(4);
   }
   if (owner->dirty) {
     stackalloc.access(out, "sw", reg, owner->stackloc);
