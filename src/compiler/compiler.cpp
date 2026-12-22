@@ -25,7 +25,10 @@ Compiler::Compiler(const std::string &file)
   reporter = std::make_unique<err::ErrReporter>(source); // 保留原始文本信息
 
   // 删除注释
-  std::istringstream iss{preproc::removeAnnotations(source)};
+  std::istringstream iss{preproc::removeAnnotations(source, *reporter)};
+  if (reporter->hasErrs()) {
+    return;
+  }
 
   std::string line{};
   std::vector<std::string> text{};
@@ -62,7 +65,9 @@ bool
 Compiler::generateIR(const std::string &file, bool print)
 {
   // 一遍扫描、语法制导地生成中间代码
-  ast_root = parser->parseProgram();
+  if (!reporter->hasErrs()) {
+    ast_root = parser->parseProgram();
+  }
   if (reporter->hasErrs()) {
     reporter->displayErrs();
     return false;
@@ -103,7 +108,7 @@ Compiler::generateIR(const std::string &file, bool print)
 bool
 Compiler::generateAssemble(const std::string &file)
 {
-  if (reporter->hasErrs() || (!ast_root && !generateIR(file, false))) {
+  if ((!ast_root && !generateIR(file, false)) || reporter->hasErrs()) {
     return false;
   }
 

@@ -30,7 +30,7 @@ IR_ONLY = {"8-1.rs", "8-2.rs", "9-1.rs", "9-2.rs", "redefine.rs"}
 
 SYNTAX_ERRORS = {
     "missing-brace": "fn f() {",
-    "invalid-type": "fn f(x: bool) {}",
+    "invalid-type": "fn f(x: unknown_ty) {}",
     "missing-semicolon": "fn f() { 1 2; }",
     "missing-expression": "fn f() { let a = ; }",
     "invalid-index": "fn f() { (1, 2).x; }",
@@ -39,6 +39,22 @@ SYNTAX_ERRORS = {
     "missing-else-if-body": "fn f() { if 1 {} else if 2 }",
     "missing-while-body": "fn f() { while 1 }",
     "missing-for-body": "fn f() { for i in 0..1 }",
+}
+
+FRONTEND_CASES = {
+    "duplicate-function": ("fn f() {} fn f() {}", "DuplicateFunction"),
+    "duplicate-signature-change": ("fn f() {} fn f(x: i32) -> i32 { x }", "DuplicateFunction"),
+    "bare-return": ("fn f() { return }", None),
+    "missing-return-value": ("fn f() -> i32 { return }", "MissingReturnValue"),
+    "unclosed-comment": ("/* unclosed", "UnterminatedBlockComment"),
+    "unclosed-nested-comment": ("fn f() {} /* /* */", "UnterminatedBlockComment"),
+    "nested-comment": ("/* outer\n/* inner */\n*/ fn f() {}", None),
+    "bool-type": ("fn f(x: bool) -> bool { let y: bool = x; return y; }", None),
+    "bool-literals": ("fn f() -> bool { if true { return false; } true }", None),
+    "bool-argument": ("fn f(b: bool) {} fn g() { f(1); }", "ArgTypeMismatch"),
+    "bool-explicit-return": ("fn f() -> i32 { return true }", "FuncReturnMismatch"),
+    "bool-return": ("fn f() -> bool { 1 }", "FuncReturnMismatch"),
+    "bool-type-mismatch": ("fn f() { let x: i32 = false; }", "TypeMismatch"),
 }
 
 
@@ -53,7 +69,7 @@ def run(source, mode, error):
             print(f"FAIL {source.name} {mode} {exc}")
             return "FAIL"
 
-        outputs = list(Path(tmp).glob("output.*"))
+        outputs = list(Path(tmp).iterdir()) if error else list(Path(tmp).glob("output.*"))
         if error:
             ok = (result.returncode == 1 and not outputs
                   and f"Error[{error}]" in result.stderr)
@@ -87,6 +103,12 @@ def main():
             source = Path(tmp) / f"{name}.rs"
             source.write_text(code)
             counts[run(source, "--asm", "UnexpectedToken")] += 1
+
+        for name, (code, error) in FRONTEND_CASES.items():
+            source = Path(tmp) / f"{name}.rs"
+            source.write_text(code)
+            for mode in ("--ir", "--asm"):
+                counts[run(source, mode, error)] += 1
 
     print(f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['XFAIL']} xfailed")
     return int(counts["FAIL"] != 0)

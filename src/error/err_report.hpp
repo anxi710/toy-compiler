@@ -24,7 +24,7 @@ public:
 
 public:
   void displayErrs() const;
-  void displayUnknownType(const LexErr &err) const;
+  void displayLexErr(const LexErr &err) const;
   void displayUnexpectedToken(const ParErr &err) const;
   void displaySemErr(const SemErr &err) const;
 

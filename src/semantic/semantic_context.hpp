@@ -57,7 +57,7 @@ public:
 
 public:
   // utils
-  void enterFunc(const std::string &name, util::Position pos);
+  [[nodiscard]] bool enterFunc(const std::string &name, util::Position pos);
   void enterBlockExpr();
   void enterIf();
   void enterElse();

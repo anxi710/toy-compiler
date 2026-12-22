@@ -70,14 +70,10 @@ SymbolTable::exitScope()
  * @param fname  函数名
  * @param func 函数符号指针
  */
-void
+bool
 SymbolTable::declareFunc(const std::string &fname, FunctionPtr func)
 {
-  if (funcs.contains(fname)) {
-    UNREACHABLE("function name already exists");
-  }
-
-  funcs[fname] = std::move(func);
+  return funcs.try_emplace(fname, std::move(func)).second;
 }
 
 /**

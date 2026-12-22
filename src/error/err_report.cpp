@@ -42,14 +42,22 @@ ErrReporter::displaySrc(const util::Position &pos) const
 /*---------------- LexErr ----------------*/
 
 /**
- * @brief 打印未知 Token 错误
+ * @brief 打印词法错误
  * @param err 词法错误实例
  */
 void
-ErrReporter::displayUnknownType(const LexErr &err) const
+ErrReporter::displayLexErr(const LexErr &err) const
 {
-  std::cerr << BOLD << RED << "Lexer Error[UnknownToken]" << RESET << BOLD
-    << std::format(": 识别到未知 token '{}'", err.token) << RESET << std::endl;
+  switch (err.type) {
+    case LexErrType::UNKNOWN_TOKEN:
+      std::cerr << BOLD << RED << "Lexer Error[UnknownToken]" << RESET << BOLD
+        << std::format(": 识别到未知 token '{}'", err.token) << RESET << std::endl;
+      break;
+    case LexErrType::UNTERMINATED_BLOCK_COMMENT:
+      std::cerr << BOLD << RED << "Lexer Error[UnterminatedBlockComment]" << RESET << BOLD
+        << ": " << err.msg << RESET << std::endl;
+      break;
+  }
 
   std::cerr << BLUE << " ---> " << RESET
     << std::format("{}", err.pos + util::Position{1, 1})
@@ -65,11 +73,7 @@ ErrReporter::displayUnknownType(const LexErr &err) const
 void
 LexErr::display(const ErrReporter &reporter) const
 {
-  switch (type) {
-    case LexErrType::UNKNOWN_TOKEN:
-      reporter.displayUnknownType(*this);
-      break;
-  }
+  reporter.displayLexErr(*this);
 }
 
 /*---------------- LexErr ----------------*/
