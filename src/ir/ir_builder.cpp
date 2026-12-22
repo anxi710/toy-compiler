@@ -770,28 +770,27 @@ IRBuilder::visit(ast::IterableVal &iter)
   auto negone = ctx.declareConst(-1, iter.pos);
   auto size = ctx.declareConst(iter.type.type->size(), iter.pos);
 
-  auto temp1 = ctx.produceTemp(iter.pos, type::TypeFactory::INT_TYPE);
+  auto index = ctx.produceTemp(iter.pos, type::TypeFactory::INT_TYPE);
   codes.push_back(
-    QuadFactory::makeAssign(negone, temp1)
+    QuadFactory::makeAssign(negone, index)
   );
 
   codes.push_back(
     QuadFactory::makeLabel(std::format("{}_start", prefix))
   );
 
-  auto temp2 = ctx.produceTemp(iter.pos, type::TypeFactory::INT_TYPE);
   codes.push_back(
     QuadFactory::makeOperation(
       IROp::ADD,
-      temp1,
+      index,
       one,
-      temp2
+      index
     )
   );
 
   codes.push_back(
     QuadFactory::makeBge(
-      temp2,
+      index,
       size,
       std::format("{}_end", prefix)
     )
@@ -801,7 +800,7 @@ IRBuilder::visit(ast::IterableVal &iter)
     QuadFactory::makeOperation(
       IROp::INDEX,
       iter.symbol,
-      temp2,
+      index,
       for_it
     )
   );

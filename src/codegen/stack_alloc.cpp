@@ -1,4 +1,6 @@
+#include <climits>
 #include <print>
+#include <stdexcept>
 
 #include "stack_alloc.hpp"
 
@@ -18,24 +20,21 @@ StackAllocator::reset()
 }
 
 int
-StackAllocator::alloc(int size)
+StackAllocator::alloc(int size, int alignment)
 {
-  int offset = alignUp(usage, size);
+  int offset = alignUp(usage, alignment);
+  if (size < 0 || size > INT_MAX - 15 - offset) {
+    throw std::runtime_error("Stack frame is too large");
+  }
   usage = offset + size;
   return offset;
-}
-
-int
-StackAllocator::spill()
-{
-  return alloc(4);
 }
 
 void
 StackAllocator::useCallee(Register reg)
 {
   if (!saved.contains(reg)) {
-    saved[reg] = alloc(REG_SIZE);
+    saved[reg] = alloc(REG_SIZE, REG_SIZE);
   }
 }
 

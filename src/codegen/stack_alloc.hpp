@@ -13,7 +13,7 @@ namespace cg {
 class StackAllocator {
 public:
   void reset();
-  int spill();
+  int alloc(int size, int alignment = 4);
   void useCallee(Register reg);
 
   void enterFunc(std::ostream &out) const;
@@ -21,7 +21,6 @@ public:
   void access(std::ostream &out, std::string_view op, Register reg, int offset) const;
 
 private:
-  int alloc(int size);
   void spMove(std::ostream &out, int sign) const;
 
   int usage = REG_SIZE;

@@ -33,6 +33,8 @@ private:
 
   void emitFunc(const ir::IRQuadPtr &code);
   void emitRet(const ir::IRQuadPtr &code);
+  void emitMake(const ir::IRQuadPtr &code);
+  void emitAccess(const ir::IRQuadPtr &code, bool lvalue);
   void emitAssign(const ir::IRQuadPtr &code);
   void emitGoto(const ir::IRQuadPtr &code);
   void emitBeqz(const ir::IRQuadPtr &code);
@@ -57,6 +59,7 @@ private:
 private:
   std::ostream &output;
   sym::SymbolTable &symtab;
+  type::TypePtr returnType;
   std::ostringstream out;
   StackAllocator stackalloc;
   RegAllocator regalloc{out, stackalloc};
