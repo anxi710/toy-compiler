@@ -32,7 +32,12 @@ def divw(a, b):
     return i32(-q if (a < 0) != (b < 0) else q)
 
 
-ARITH = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": divw}
+def remw(a, b):
+    # A zero divisor leaves a unchanged. The word wrap also handles MIN % -1.
+    return i32(a - divw(a, b) * b)
+
+
+ARITH = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": divw, "%": remw}
 CMP = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
        ">": operator.gt, ">=": operator.ge}
 
@@ -42,32 +47,38 @@ def evaluate(tree, x, y):
         return tree
     if isinstance(tree, str):
         return {"x": x, "y": y}[tree]
-    op, left, right, *rest = tree
+    op, left, *rest = tree
     a = evaluate(left, x, y)
+    if not rest:
+        return i32(-a) if op == "-" else not a
     if op == "if":
-        return evaluate(right if a else rest[0], x, y)
-    b = evaluate(right, x, y)
+        return evaluate(rest[0] if a else rest[1], x, y)
+    if op == "&&":
+        return a and evaluate(rest[0], x, y)
+    if op == "||":
+        return a or evaluate(rest[0], x, y)
+    b = evaluate(rest[0], x, y)
     if op in CMP:
         return CMP[op](a, b)
     return i32(ARITH[op](a, b))
 
 
 def render(tree, rust=False):
-    if isinstance(tree, int):
-        if tree == MIN:
-            return "(0 - 2147483647 - 1)"
-        return f"(0 - {-tree})" if tree < 0 else str(tree)
-    if isinstance(tree, str):
-        return tree
-    op, left, right, *rest = tree
-    a, b = render(left, rust), render(right, rust)
+    if isinstance(tree, (int, str)):
+        return str(tree)
+    op, left, *rest = tree
+    a = render(left, rust)
+    if not rest:
+        return f"({op}{a})"
+    b = render(rest[0], rust)
     if op == "if":
-        tail = render(rest[0], rust)
+        tail = render(rest[1], rust)
         if not tail.startswith("if "):
             tail = f"{{ {tail} }}"
         return f"if {a} {{ {b} }} else {tail}"
-    if rust and op == "/":
-        return f"divw({a}, {b})"
+    if rust and op in ("/", "%"):
+        name = "divw" if op == "/" else "remw"
+        return f"{name}({a}, {b})"
     return f"({a} {op} {b})"
 
 
@@ -79,6 +90,8 @@ def number(rng):
 def expression(rng, depth):
     if not depth or rng.randrange(4) == 0:
         return rng.choice(["x", "y", number(rng)])
+    if rng.randrange(5) == 0:
+        return ("-", expression(rng, depth - 1))
     return (rng.choice(list(ARITH)), expression(rng, depth - 1), expression(rng, depth - 1))
 
 
@@ -89,7 +102,7 @@ def generate(rng):
     def branch():
         return ("if", condition(), expression(rng, 3), expression(rng, 3))
 
-    test = (rng.choice(["==", "!="]), condition(), condition())
+    test = (rng.choice(["==", "!=", "&&", "||"]), ("!", condition()), condition())
     tree = ("if", test, branch(), branch())
     factor = rng.choice([3, 7, 31, 257])
 
@@ -97,17 +110,19 @@ def generate(rng):
         return i32(x * factor + y + evaluate(tree, x, y))
 
     x, y = number(rng), number(rng)
-    start = rng.choice([("/", MIN, -1), ("/", "x", 0), expression(rng, 4)])
+    start = rng.choice([("/", MIN, -1), ("/", "x", 0), ("%", MIN, -1), ("%", "x", 0),
+                        ("%", -17, rng.choice([-5, 5])), ("%", 17, -5), expression(rng, 4)])
     body = [f"let x = {render(x)};", f"let y = {render(y)};",
-            "let x = x + START;", "let mut x = mix(x, y);", "let mut sum = x;"]
+            "let x = --x + START;", "let mut x = mix(x, y);", "let mut sum = x;"]
     x = mix(i32(x + evaluate(start, x, y)), y)
     total = x
     helpers = []
     values = []
 
     # Each block transforms x. Keep earlier results observable even if a later block loses bits.
-    blocks = ["while", "range", "loop", "array", "matrix", "pair", "ref", "update"]
-    for block in rng.sample(blocks, rng.randint(2, 5)):
+    blocks = ["while", "range", "loop", "array", "matrix", "pair", "ref", "update",
+              "guard", "recursion", "struct", "match"]
+    for block in rng.sample(blocks, rng.randint(3, 6)):
         n = rng.randint(2, 6)
         if block == "while":
             skip = rng.randint(1, n)
@@ -188,6 +203,83 @@ def generate(rng):
     update(&mut x, y);
     x = mix(old, x);""")
             x = mix(x, mix(i32(x + n), y))
+        elif block == "guard":
+            index = rng.randrange(2)
+            helpers.append(f"""fn guarded(a: [i32; 2], flag: bool) -> i32 {{
+    let mut calls = 0;
+    let left = flag && touch(&mut calls, 1);
+    let right = flag || touch(&mut calls, 2);
+    let i = if left {{ {index} }} else {{ {n} }};
+    if i < 2 && a[i] == a[0] {{ calls = calls + 4; }}
+    if i >= 2 || a[i] == a[1] {{ calls = calls + 8; }}
+    if !right {{ calls = calls + 16; }}
+    calls
+}}
+fn touch(calls: &mut i32, digit: i32) -> bool {{
+    *calls = *calls * 10 + digit;
+    digit == 1
+}}""")
+            # Each pair exercises both the in-bounds and skipped paths.
+            body.append("""let a = guarded([x, y], x < y);
+    let b = guarded([y, x], x >= y);
+    x = x + a * 31 + b;""")
+
+            def guarded(a, b, flag):
+                if not flag:
+                    return 2 + 8 + 16
+                v = (a, b)[index]
+                return 1 + 4 * (v == a) + 8 * (v == b)
+
+            x = i32(x + guarded(x, y, x < y) * 31 + guarded(y, x, x >= y))
+        elif block == "recursion":
+            helpers.append("""fn step_up(n: i32, acc: i32) -> i32 {
+    if n == 0 { acc } else { step_down(n - 1, acc * 3 + n) }
+}
+fn step_down(n: i32, acc: i32) -> i32 {
+    if n == 0 { acc } else { step_up(n - 1, acc * 3 - n) }
+}""")
+            body.append(f"x = step_up({n}, x);")
+            for i in range(n, 0, -1):
+                x = i32(x * 3 + (i if (n - i) % 2 == 0 else -i))
+        elif block == "struct":
+            # Row is 12 bytes. Frame pads the reference to offset 16 and uses sret.
+            helpers.append("""struct Row { a: i32, b: i32, flip: bool }
+struct Frame { row: Row, bias: &i32 }
+fn swap(r: Row) -> Row { Row { flip: !r.flip, b: r.a, a: r.b } }
+fn adjust(mut f: Frame) -> Frame {
+    f.row.b = f.row.b + *f.bias;
+    f
+}""")
+            body.append(f"""let old = x;
+    let mut s = swap(Row {{ b: y, flip: x < y, a: x }});
+    {{ let r = &mut s.a; *r = -*r + {n}; }}
+    {{ let r = &mut s; (*r).b = (*r).b + (*r).a; }}
+    let f = adjust(Frame {{ bias: &old, row: s }});
+    let rows: [Row; 2] = [f.row, Row {{ a: y, b: *f.bias, flip: x < y }}];
+    for row in rows {{
+        let delta = if row.flip {{ row.a * 3 - row.b }} else {{ row.b * 3 - row.a }};
+        x = x * 31 + delta;
+    }}""")
+            a = i32(n - y)
+            for a, b, flip in [(a, i32(x + a + x), x >= y), (y, x, x < y)]:
+                x = i32(x * 31 + (a * 3 - b if flip else b * 3 - a))
+        elif block == "match":
+            helpers.append("""enum Event { Skip, Value(i32), Signed(i32, bool) }
+fn score(e: Event) -> i32 {
+    let v = match e {
+        Event::Skip => -1,
+        Event::Value(k) => k,
+        Event::Signed(k, neg) => match neg { true => -k, false => k },
+    };
+    match v { -1 => 7, 0 => 11, 1 => 13, _ => v }
+}""")
+            events = [("Event::Skip", -1), ("Event::Value(x)", x),
+                      ("Event::Signed(y, x < y)", i32(-y) if x < y else y)]
+            rng.shuffle(events)
+            items = ", ".join(name for name, _ in events)
+            body.append(f"for event in [{items}] {{ x = x * {n} + score(event); }}")
+            for _, v in events:
+                x = i32(x * n + {-1: 7, 0: 11, 1: 13}.get(v, v))
         body.append("sum = sum * 31 + x;")
         total = i32(total * 31 + x)
 
@@ -198,8 +290,12 @@ def generate(rng):
 }}"""
         code = "\n    ".join(body).replace("START", render(start, rust))
         code = code.replace("VALUES", ", ".join(render(v, rust) for v in values))
-        probe = f"fn probe() -> i32 {{\n    {code}\n    sum\n}}\n"
-        return "\n\n".join([first, *helpers, probe])
+        probe = f"fn probe() -> i32 {{\n    {code}\n    sum\n}}"
+        program = "\n\n".join([first, probe, *helpers])
+        if rust:
+            program = program.replace("struct Frame { row: Row, bias: &i32 }",
+                                      "struct Frame<'a> { row: Row, bias: &'a i32 }")
+        return program + "\n"
 
     return source(False), source(True), total
 
@@ -220,7 +316,7 @@ def wrapper():
     return "\n".join(code) + "\n"
 
 
-def run_unicorn(elf):
+def load_unicorn(elf):
     data = elf.read_bytes()
     entry, phoff = struct.unpack_from("<QQ", data, 24)
     size, count = struct.unpack_from("<HH", data, 54)
@@ -235,6 +331,11 @@ def run_unicorn(elf):
     base = 0x200000000
     cpu.mem_map(base, 1 << 20)
     cpu.reg_write(rv.UC_RISCV_REG_SP, base + (1 << 20))
+    return cpu, entry
+
+
+def run_unicorn(elf):
+    cpu, entry = load_unicorn(elf)
     interrupt = None
 
     def stop(cpu, number, user):
@@ -259,17 +360,21 @@ def run(directory, *cmd, data=None):
     return result.stdout
 
 
+def assemble(directory, asm, entry="_start"):
+    run(directory, "llvm-mc", "-triple=riscv64", "-mattr=+m", "-filetype=obj",
+        "-o", "test.o", data=asm)
+    run(directory, "ld.lld", "-m", "elf64lriscv", "-e", entry, "-o", "test.elf", "test.o")
+    return directory / "test.elf"
+
+
 def rv64(directory, backend, *opts):
     (directory / "output.s").unlink(missing_ok=True)
     run(directory, COMPILER, "--asm", *opts, "-i", "input.rs")
-    asm = wrapper().encode() + (directory / "output.s").read_bytes()
-    run(directory, "llvm-mc", "-triple=riscv64", "-mattr=+m", "-filetype=obj",
-        "-o", "test.o", data=asm)
-    run(directory, "ld.lld", "-m", "elf64lriscv", "-o", "test.elf", "test.o")
+    elf = assemble(directory, wrapper().encode() + (directory / "output.s").read_bytes())
     if backend == "unicorn":
-        result = run_unicorn(directory / "test.elf")
+        result = run_unicorn(elf)
     else:
-        result = run(directory, "qemu-riscv64", "test.elf")
+        result = run(directory, "qemu-riscv64", elf)
     return struct.unpack("<q", result)[0]
 
 
@@ -277,6 +382,9 @@ def rustc(directory, source):
     source += """
 fn divw(a: i32, b: i32) -> i32 {
     if b == 0 { -1 } else { a.wrapping_div(b) }
+}
+fn remw(a: i32, b: i32) -> i32 {
+    if b == 0 { a } else { a.wrapping_rem(b) }
 }
 fn main() { println!("{}", probe()); }
 """
@@ -312,6 +420,8 @@ def main():
 
     assert i32(MAX + 1) == MIN and i32(MIN - 1) == MAX
     assert divw(-7, 2) == -3 and divw(MIN, -1) == MIN and divw(7, 0) == -1
+    assert remw(-17, 5) == -2 and remw(17, -5) == 2 and remw(-17, -5) == -2
+    assert remw(MIN, -1) == 0 and remw(-7, 0) == -7
     rng = random.Random(args.seed)
     failed = 0
     for index in range(args.count):

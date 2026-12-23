@@ -34,6 +34,8 @@ struct Point { x: i32, y: i32 }
 fn main0() -> i32 { score(Message::At(Point { y: 8, x: 12 })) }
 ```
 
+与课程设计 PDF 第 3.3 节不同，这里沿用 Rust 的单元类型 `()`。即使 `a` 没有显式返回值，`let x = a();` 也合法，`x` 的值为 `()`。对于第 8.2 节的数组越界示例，计划将编译期可确定的常量下标越界报为 `OutOfBoundsAccess`，动态下标越界仍在运行时触发 `ebreak`。
+
 ### 代码生成与调用约定
 
 `-O` 启用跨基本块的常量和复制传播、公共子表达式消除（CSE）、循环不变量外提（LICM）、自尾递归消除、小型叶函数内联及死代码消除。后端依据控制流图和活跃变量分析做线性扫描寄存器分配，并对汇编做窥孔优化。
@@ -68,9 +70,38 @@ make test-rv64
 python3 scripts/run_rv64_tests.py --backend both --require-runtime
 ```
 
-`python3 scripts/fuzz_diff.py --seed 42 --count 100 --backend unicorn` 用随机程序对比 Python 求值结果和两种优化级别的 RV64 运行结果。可选 `--backend qemu` 或添加 `--rustc` 对照 Rust 编译结果。
+`python3 scripts/fuzz_diff.py --seed 42 --count 200 --backend unicorn` 用 Python 对照两种优化级别的 RV64 结果，覆盖整数边界、带副作用的短路求值、相互递归、结构体传参和枚举匹配。可改用 `--backend qemu`，或加 `--rustc` 同时对照 Rust。Rust 端用辅助函数模拟 RV64 除零和溢出时的除法、余数语义。
 
 GitHub Actions 在 `ubuntu-latest` 运行器的 `archlinux:latest` 容器中用 Clang 和 GCC 构建、测试调试版和发布版。Clang 任务还运行 `make test-asan`、两种模拟器和 `riscv-asm` 示例。
+
+### 运行示例
+
+[`examples/showcase.rs`](examples/showcase.rs) 依次移动或镜像一个点，用每一步到原点的曼哈顿距离计算校验和。分别用默认选项和 `-O` 编译后，`main0()` 在 QEMU 上均返回 156。给 Rust 补上打印结果的入口后，`rustc 1.100.1` 也得到 156。
+
+```sh
+./build/toy_compiler --asm -O -i examples/showcase.rs -o build/showcase
+make -C riscv-asm SRC=../build/showcase.s EXPECTED=156
+{ cat examples/showcase.rs; echo 'fn main() { println!("{}", main0()); }'; } | rustc -o build/showcase -
+./build/showcase
+```
+
+### 优化前后对比
+
+运行 `python3 scripts/bench.py` 可复现下表，每格依次为 `-O0 / -O`。IR 按四元式输出行计数，RV64 按汇编指令行计数（含伪指令），`mv` 和 `j` 单独列出。Executed 统计 Unicorn 从 `main0()` 或 `probe()` 入口到返回实际执行的指令，包含被调函数。缺少入口、Unicorn、`llvm-mc` 或 `ld.lld` 时该列显示 `-`。
+
+| Case                 |        IR |      RV64 |      mv |       j |  Executed |
+|----------------------|----------:|----------:|--------:|--------:|----------:|
+| test/all_in_one.rs   |     87/50 |     87/66 |    10/5 |     5/4 |   139/116 |
+| test/6-2.rs          |      40/7 |     45/15 |     4/0 |     0/0 |         - |
+| examples/showcase.rs |   113/105 |   264/264 |   17/17 |     4/4 | 1138/1138 |
+| Global propagation   |      20/7 |     24/19 |     2/1 |     1/0 |     33/27 |
+| CSE                  |     18/15 |     19/17 |     2/2 |     1/1 |   185/169 |
+| LICM                 |     19/18 |     26/26 |     3/3 |     1/1 |   307/277 |
+| Helper inlining      |     18/18 |     30/25 |     3/2 |     1/1 |   272/169 |
+| Tail call (sum_acc)  |     15/14 |     22/23 |     2/3 |     1/2 |  1319/819 |
+| Array for (BCE)      |     14/14 |     44/44 |     2/2 |     1/1 |   173/173 |
+
+`sum_acc` 消除尾递归后，汇编多了 1 条指令，但实际少执行 500 条。数组 `for` 循环在两种模式下都省去重复的边界检查。
 
 ---
 
@@ -130,6 +161,8 @@ main()
 .
 ├── docs
 │   └── 【Rust版】课程设计.pdf
+├── examples
+│   └── showcase.rs # 路径校验和示例
 ├── Makefile     # 构建文件
 ├── note         # 部分设计笔记
 ├── README.md
@@ -144,6 +177,7 @@ main()
 │   ├── start.s  # 无需 C 库的入口
 │   └── Makefile # ELF 构建和 QEMU 启动脚本
 ├── scripts
+│   ├── bench.py # IR、汇编及动态指令计数
 │   ├── fuzz_diff.py # 随机差分测试
 │   ├── run_tests.py # 编译器回归测试
 │   └── run_rv64_tests.py # RV64 运行测试
