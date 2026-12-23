@@ -332,6 +332,12 @@ Parser::parseType()
   ast::Type type;
   type.pos = cur.pos; // 避免在类型系统中引入 util::Position
 
+  if (match(TokenType::AMP)) {
+    bool mut = match(TokenType::MUT);
+    type.type = builder.ctx->produceRefType(parseType().type, mut);
+    return type;
+  }
+
   if (match(TokenType::I32)) {
     type.type = type::TypeFactory::INT_TYPE;
     return type;
@@ -567,49 +573,27 @@ Parser::parseExpr()
       // StmtBlocKExpr -> { (Stmt)* }
       builder.ctx->enterBlockExpr();
       auto expr = parseStmtBlockExpr();
+      expr->is_ctlflow = true;
       builder.ctx->exitScope();
       return expr;
     }
-    case TokenType::ID: {
-      ast::ExprPtr expr;
-      ast::AssignElemPtr assign_elem = nullptr;
-      util::Position declpos;
-      if (checkAhead(TokenType::LPAREN)) {
-        // CallExpr -> <ID> ( ...
-        expr = parseCallExpr();
-      } else {
-        /*
-         * x, x[idx], x.idx
-         * 都即可以作为赋值语句的左值，又可以作为表达式的一个操作数
-         */
-        declpos = cur.pos;
-        expr = parseValue(); // x 会被简单的识别为一个 Variable！
-
-        if (check(TokenType::LBRACK) || check(TokenType::DOT)) {
-          assign_elem = parseAssignElem(expr);
-        }
-      }
-
-      if (check(TokenType::ASSIGN)) {
-        // AssignExpr -> AssignElem = Expr
-        if (assign_elem == nullptr) {
-          // 如果没有包装为一个赋值元素，则先包装
-          assign_elem = std::make_shared<ast::AssignElem>(expr);
-          assign_elem->kind = ast::AssignElem::Kind::VARIABLE;
-          assign_elem->pos = declpos;
-          builder.build(*assign_elem);
-        }
-        return parseAssignExpr(std::move(assign_elem));
-      }
-
-      return parseCmpExpr(assign_elem == nullptr ? expr : assign_elem);
-    }
+    case TokenType::ID:
+    case TokenType::AMP:
+    case TokenType::MUL:
     case TokenType::INT:
     case TokenType::TRUE:
     case TokenType::FALSE:
     case TokenType::LPAREN:
-    case TokenType::LBRACK:
-      return parseCmpExpr();
+    case TokenType::LBRACK: {
+      auto expr = parseCmpExpr();
+      if (check(TokenType::ASSIGN)) {
+        if (expr->place == ast::Expr::Place::NONE) {
+          unexpected("Expect an assignable place");
+        }
+        return parseAssignExpr(std::move(expr));
+      }
+      return expr;
+    }
     default: unexpected("Expect an expression");
   }
 }
@@ -683,7 +667,7 @@ Parser::parseContinueExpr()
  * @return 解析到的 ast::AssignExpr 结点指针
  */
 ast::AssignExprPtr
-Parser::parseAssignExpr(ast::AssignElemPtr &&lval)
+Parser::parseAssignExpr(ast::ExprPtr lval)
 {
   // AssignElem = Expr
 
@@ -696,58 +680,6 @@ Parser::parseAssignExpr(ast::AssignElemPtr &&lval)
   assign_expr->pos = declpos;
   builder.build(*assign_expr);
   return assign_expr;
-}
-
-/**
- * @brief  解析赋值元素
- * @return 解析到的 ast::AssignElem 结点指针
- */
-ast::AssignElemPtr
-Parser::parseAssignElem(std::optional<ast::ExprPtr> val)
-{
-  // AssignElem -> Variable
-  //             | ArrAcc
-  //             | TupAcc
-
-  // NOTE: 不应该解析到变量作为赋值元素的情况
-  //       这一情况在 parseExpr 解析了！
-  if (check(TokenType::ID) && checkAhead(TokenType::ASSIGN)) {
-    UNREACHABLE("Variables should not be parsed as assignment elements here");
-  }
-
-  ast::ExprPtr value = val.has_value() ? val.value() : parseValue();
-
-  // ArrAcc -> Value [ Expr ]
-  //         | ArrAcc [ Expr ]
-  //         | TupAcc [ Expr ]
-  //
-  // TupAcc -> Value . <NUM>
-  //         | TupAcc . <NUM>
-  //         | ArrAcc . <NUM>
-  //
-  // 通过检查下一个 token 是 [ 还是 . 调用相应的 parse 函数
-  // 可赋值元素必须要先识别一个 ArrAcc 或 TupAcc
-  ast::AssignElemPtr aelem;
-
-  if (check(TokenType::LBRACK)) {
-    aelem = parseArrAcc(value);
-  } else if (check(TokenType::DOT)) {
-    aelem = parseTupAcc(value);
-  } else {
-    UNREACHABLE("unreachable point");
-  }
-
-  while (check(TokenType::LBRACK) || check(TokenType::DOT)) {
-    if (check(TokenType::LBRACK)) {
-      aelem = parseArrAcc(aelem);
-    } else if (check(TokenType::DOT)) {
-      aelem = parseTupAcc(aelem);
-    } else {
-      UNREACHABLE("unreachable point");
-    }
-  }
-
-  return aelem;
 }
 
 /**
@@ -765,7 +697,6 @@ Parser::parseArrAcc(ast::ExprPtr val)
   consume(TokenType::RBRACK, "Expect ']'");
 
   auto arr_acc = std::make_shared<ast::ArrAcc>(val, idx);
-  arr_acc->kind = ast::AssignElem::Kind::ARRACC;
   arr_acc->pos = declpos;
   builder.build(*arr_acc);
   return arr_acc;
@@ -790,48 +721,9 @@ Parser::parseTupAcc(ast::ExprPtr val)
   builder.build(*idx);
 
   auto tacc = std::make_shared<ast::TupAcc>(val, idx);
-  tacc->kind = ast::AssignElem::Kind::TUPACC;
   tacc->pos = pos;
   builder.build(*tacc);
   return tacc;
-}
-
-/**
- * @brief  解析 Value
- * @return 解析到的 ast::Expr 结点指针
- */
-ast::ExprPtr
-Parser::parseValue()
-{
-  // Value -> BracketExpr
-  //        | CallExpr
-  //        | Variable
-
-  util::Position pos = cur.pos;
-
-  // BracketExpr -> ( Expr )
-  if (check(TokenType::LPAREN)) {
-    advance();
-    auto expr = parseExpr();
-    consume(TokenType::RPAREN, "Expect ')'");
-    auto bexpr = std::make_shared<ast::BracketExpr>(expr);
-    bexpr->pos = pos;
-    builder.build(*bexpr);
-    return bexpr;
-  }
-
-  // CallExpr -> <ID> ( ...
-  if (check(TokenType::ID) && checkAhead(TokenType::LPAREN)) {
-    return parseCallExpr();
-  }
-
-  // Variable -> <ID>
-  std::string name = cur.value;
-  consume(TokenType::ID, "Expect '<ID>");
-  auto var = std::make_shared<ast::Variable>(name);
-  var->pos = pos;
-  builder.build(*var);
-  return var;
 }
 
 /**
@@ -877,11 +769,11 @@ tokenType2AriOper(TokenType type)
  * @return 解析到的 ast::Expr 结点指针
  */
 ast::ExprPtr
-Parser::parseCmpExpr(std::optional<ast::ExprPtr> expr)
+Parser::parseCmpExpr()
 {
   // CmpExpr -> (CmpExpr CmpOper)* AddExpr
 
-  ast::ExprPtr lhs = parseAddExpr(std::move(expr));
+  ast::ExprPtr lhs = parseAddExpr();
   while (check(TokenType::LT) || check(TokenType::LEQ)
       || check(TokenType::GT) || check(TokenType::GEQ)
       || check(TokenType::EQ) || check(TokenType::NEQ)
@@ -909,11 +801,11 @@ Parser::parseCmpExpr(std::optional<ast::ExprPtr> expr)
  * @return 解析到的 ast::Expr 结点指针
  */
 ast::ExprPtr
-Parser::parseAddExpr(std::optional<ast::ExprPtr> expr)
+Parser::parseAddExpr()
 {
   // AddExpr -> (AddExpr [+ | -])* MulExpr
 
-  ast::ExprPtr lhs = Parser::parseMulExpr(std::move(expr));
+  ast::ExprPtr lhs = parseMulExpr();
   while (check(TokenType::PLUS) || check(TokenType::MINUS)) {
     util::Position pos = cur.pos;
 
@@ -938,11 +830,11 @@ Parser::parseAddExpr(std::optional<ast::ExprPtr> expr)
  * @return 解析到的 ast::Expr 结点指针
  */
 ast::ExprPtr
-Parser::parseMulExpr(std::optional<ast::ExprPtr> expr)
+Parser::parseMulExpr()
 {
   // MulExpr -> (MulExpr [* | /])* Factor
 
-  ast::ExprPtr lhs = parseFactor(std::move(expr));
+  ast::ExprPtr lhs = parseFactor();
   while (check(TokenType::MUL) || check(TokenType::DIV)) {
     util::Position pos = cur.pos;
 
@@ -967,40 +859,33 @@ Parser::parseMulExpr(std::optional<ast::ExprPtr> expr)
  * @return 解析到的 ast::Expr 结点指针
  */
 ast::ExprPtr
-Parser::parseFactor(std::optional<ast::ExprPtr> expr)
+Parser::parseFactor()
 {
-  // Factor -> ArrayElems
-  //         | TupleElems
-  //         | Elements
-  // NOTE: 对上述产生式进行了一定的修正，
-  //       补充了 ArrayElems 和 TupleElems 的元素访问
-
-  // ArrayElems -> [ (Expr)? (, Expr)* ]
-  if (check(TokenType::LBRACK)) {
-    auto aelems = parseArrElems();
-
-    // NOTE: 可能存在 [1, 2, 3][1] 的情况，因此需要递归的解析对 ArrayElems 的访问！
-    if (check(TokenType::LBRACK) || check(TokenType::DOT)) {
-      return parseAssignElem(aelems);
+  // Postfix projections bind more tightly than prefix borrows and dereferences.
+  auto pos = cur.pos;
+  if (check(TokenType::AMP) || check(TokenType::MUL)) {
+    using Op = ast::RefExpr::Op;
+    auto op = Op::DEREF;
+    if (match(TokenType::AMP)) {
+      op = match(TokenType::MUT) ? Op::BORROW_MUT : Op::BORROW;
+    } else {
+      advance();
     }
-
-    return aelems;
+    auto ref = std::make_shared<ast::RefExpr>(op, parseFactor());
+    ref->pos = pos;
+    builder.build(*ref);
+    return ref;
   }
 
-  // TupleElems -> ( (Expr , TupleElem)? )
-  // TupleElem -> epsilon | Expr (, Expr)*
-  if (check(TokenType::LPAREN)) {
-    auto telems = parseTupElems();
-
-    // NOTE: 可能存在 (1, 2, 3).0 的情况，因此需要递归的解析对 TupleElems 的访问！
-    if (check(TokenType::LBRACK) || check(TokenType::DOT)) {
-      return parseAssignElem(telems);
+  auto expr = parseElement();
+  while (check(TokenType::LBRACK) || check(TokenType::DOT)) {
+    if (check(TokenType::LBRACK)) {
+      expr = parseArrAcc(expr);
+    } else {
+      expr = parseTupAcc(expr);
     }
-
-    return telems;
   }
-
-  return parseElement(std::move(expr));
+  return expr;
 }
 
 /**
@@ -1087,9 +972,6 @@ Parser::parseTupElems()
     bexpr->pos = pos;
     builder.build(*bexpr);
 
-    if (check(TokenType::LBRACK) || check(TokenType::DOT)) {
-      return parseAssignElem(bexpr);
-    }
     return bexpr;
   } // end if
 
@@ -1098,11 +980,6 @@ Parser::parseTupElems()
     auto bexpr = std::make_shared<ast::BracketExpr>(elems[0]);
     bexpr->pos = pos;
     builder.build(*bexpr);
-
-    if (check(TokenType::LBRACK) || check(TokenType::DOT)) {
-      return parseAssignElem(bexpr);
-    }
-
     return bexpr;
   } // end if
 
@@ -1117,14 +994,16 @@ Parser::parseTupElems()
  * @return 解析到的 ast::Expr 结点指针
  */
 ast::ExprPtr
-Parser::parseElement(std::optional<ast::ExprPtr> expr)
+Parser::parseElement()
 {
-  // Element -> Number | true | false
-  //          | Value
-  //          | AssignElem
-
-  if (expr.has_value()) {
-    return expr.value();
+  if (check(TokenType::LBRACK)) {
+    return parseArrElems();
+  }
+  if (check(TokenType::LPAREN)) {
+    return parseTupElems();
+  }
+  if (check(TokenType::ID) && checkAhead(TokenType::LPAREN)) {
+    return parseCallExpr();
   }
 
   util::Position pos = cur.pos;
@@ -1146,15 +1025,11 @@ Parser::parseElement(std::optional<ast::ExprPtr> expr)
   }
 
   // Value -> BracketExpr | CallExpr | Variable
-  // AssignElem -> Variable | ArrAcc | TupAcc
-  //   ArrAcc -> Value [ Expr ]
-  //   TupAcc -> Value . <NUM>
-  auto val = parseValue(); // 在表达式中 Variable 被识别为一个 Value 而不是一个 AssignElem
-  if (check(TokenType::LBRACK) || check(TokenType::DOT)) {
-    return parseAssignElem(val);
-  }
-
-  return val;
+  auto [name, varpos] = parseID();
+  auto var = std::make_shared<ast::Variable>(name);
+  var->pos = varpos;
+  builder.build(*var);
+  return var;
 }
 
 ast::CallExprPtr
@@ -1208,10 +1083,8 @@ Parser::parseIfExpr()
   builder.ctx->enterIf();
 
   auto body = parseStmtBlockExpr();
-  sym::TempPtr temp_val = nullptr;
   if (body->type.type != type::TypeFactory::UNIT_TYPE) {
-    temp_val = builder.ctx->produceTemp(pos, body->type.type);
-    builder.ctx->setCurCtxSymbol(temp_val);
+    builder.ctx->setCurCtxSymbol(builder.ctx->produceTemp(pos, body->type.type));
   }
   builder.ctx->exitSymtabScope();
 
@@ -1229,9 +1102,7 @@ Parser::parseIfExpr()
 
   auto iexpr = std::make_shared<ast::IfExpr>(cond, body, elses);
   iexpr->is_ctlflow = true;
-  if (temp_val != nullptr) {
-    iexpr->symbol = temp_val;
-  }
+  iexpr->symbol = builder.ctx->getCurScope().val.value_or(nullptr);
   iexpr->pos = pos;
   builder.build(*iexpr);
 
@@ -1297,53 +1168,41 @@ Parser::parseForLoopExpr()
 
   auto [mut, name, varpos] = parseInnerVarDecl();
 
+  consume(TokenType::IN, "Expect 'in'");
+  auto pos = cur.pos;
+  auto first = parseExpr();
+  auto end = match(TokenType::DOTS) ? parseExpr() : nullptr;
+
+  // Resolve the iterable before introducing a potentially shadowing binding.
   builder.ctx->enterFor();
-  // 这里简单的将迭代器的类型认为是 i32
-  // 实际类型应该由可迭代对象的元素的类型确定
-  auto var = builder.ctx->declareVar(
-    name, mut, true, type::TypeFactory::INT_TYPE, varpos
-  );
+  auto elemtype = !end && type::TypeFactory::isArray(first->type.type)
+    ? first->type.type->getElemType() : type::TypeFactory::INT_TYPE;
+  auto var = builder.ctx->declareVar(name, mut, true, elemtype, varpos);
   builder.ctx->setCurCtxSymbol(var);
 
-  consume(TokenType::IN, "Expect 'in'");
-
-  ast::ExprPtr iterexpr = parseIterable();
+  ast::ExprPtr iterexpr;
+  if (end) {
+    auto range = std::make_shared<ast::RangeExpr>(first, end);
+    range->pos = pos;
+    builder.build(*range);
+    iterexpr = range;
+  } else {
+    auto iter = std::make_shared<ast::IterableVal>(first);
+    iter->pos = pos;
+    builder.build(*iter);
+    iterexpr = iter;
+  }
   auto body = parseStmtBlockExpr();
 
   auto for_loop =
     std::make_shared<ast::ForLoopExpr>(mut, name, iterexpr, body);
+  for_loop->binding = var;
   for_loop->is_ctlflow = true;
   for_loop->pos = declpos;
 
   builder.build(*for_loop);
   builder.ctx->exitScope();
   return for_loop;
-}
-
-ast::ExprPtr
-Parser::parseIterable()
-{
-  // Iterable -> RangeExpr
-  //           | IterableVal
-
-  util::Position declpos = cur.pos;
-
-  // RangeExpr -> Expr .. Expr
-  // IterableVal -> Expr
-  auto expr1 = parseExpr();
-  if (check(TokenType::DOTS)) {
-    advance();
-    auto expr2 = parseExpr();
-    auto range_expr = std::make_shared<ast::RangeExpr>(expr1, expr2);
-    range_expr->pos = declpos;
-    builder.build(*range_expr);
-    return range_expr;
-  }
-
-  auto iterval = std::make_shared<ast::IterableVal>(expr1);
-  iterval->pos = declpos;
-  builder.build(*iterval);
-  return iterval;
 }
 
 ast::LoopExprPtr

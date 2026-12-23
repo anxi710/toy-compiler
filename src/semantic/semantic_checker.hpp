@@ -30,7 +30,7 @@ public:
   void visit(ast::BreakExpr&);
   void visit(ast::ContinueExpr&);
   void visit(ast::AssignExpr&);
-  static void visit(ast::AssignElem&);
+  void visit(ast::RefExpr&);
   void visit(ast::Variable&);
   void visit(ast::ArrAcc&);
   void visit(ast::TupAcc&);
@@ -50,6 +50,7 @@ public:
   void visit(ast::LoopExpr&);
 
 private:
+  void checkBorrows(ast::FuncDecl &func);
   void checkInit(ast::Expr &expr);
   void checkReturnType(const ast::Type &actual, util::Position pos);
   void checkCondition(ast::Expr &cond, util::Position pos);

@@ -81,6 +81,9 @@ public:
   [[nodiscard]]
   auto declareConst(std::variant<int, bool> val, util::Position pos) -> sym::ConstantPtr;
 
+  auto produceRefType(type::TypePtr target, bool mut) -> type::TypePtr {
+    return type_factory->getRef(std::move(target), mut);
+  }
   auto produceArrType(int size, type::TypePtr etype) -> type::TypePtr;
   auto produceTupType(std::vector<type::TypePtr> etypes) -> type::TypePtr;
 
@@ -97,7 +100,7 @@ public:
   [[nodiscard]]
   auto getCurScope() const -> Scope;
   [[nodiscard]]
-  auto getIfScope() const -> std::optional<Scope>;
+  auto getIfScope() -> std::optional<Scope*>;
   void exitCtxScope();
   void exitSymtabScope();
 

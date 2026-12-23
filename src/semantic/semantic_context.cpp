@@ -227,12 +227,12 @@ SemanticContext::getCurScope() const
   return scopestack.back();
 }
 
-std::optional<SemanticContext::Scope>
-SemanticContext::getIfScope() const
+std::optional<SemanticContext::Scope*>
+SemanticContext::getIfScope()
 {
-  for (const auto &scope : std::views::reverse(scopestack)) {
+  for (auto &scope : std::views::reverse(scopestack)) {
     if (scope.kind == Scope::Kind::IF) {
-      return scope;
+      return &scope;
     }
   }
   return std::nullopt;

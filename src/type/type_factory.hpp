@@ -24,27 +24,13 @@ namespace type {
 
 // 唯一性区分不同类型
 struct TypeKey {
-  TypeKind kind; // 只使用 ARRAY 和 TUPLE
+  TypeKind kind;
   int size;
   std::vector<TypePtr> etypes;
 
-  TypeKey(TypeKind kind, int size, std::vector<TypePtr> etypes)
-    : kind(kind), size(size), etypes(std::move(etypes)) {}
+  bool mut = false;
 
-  bool operator== (const TypeKey &other) const {
-    if (kind != other.kind || size != other.size ||
-        etypes.size() != other.etypes.size()) {
-      return false;
-    }
-
-    // 依次检查各元素的类型
-    for (std::size_t i = 0; i < etypes.size(); ++i) {
-      if (etypes[i] != other.etypes[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool operator==(const TypeKey &) const = default;
 };
 
 } // namespace type
@@ -56,6 +42,8 @@ template<>
 struct hash<type::TypeKey> {
   std::size_t operator() (const type::TypeKey &k) const {
     std::size_t h = std::hash<int>()(static_cast<int>(k.kind));
+    h ^= std::hash<int>()(k.size) << 1;
+    h ^= std::hash<bool>()(k.mut) << 2;
     for (const auto &p : k.etypes) {
       h ^= (std::hash<type::Type*>()(p.get())
         + 0x9e3779b9 + (h << 6) + (h >> 2));
@@ -93,6 +81,14 @@ public:
   static const TypePtr UNKNOWN_TYPE;
 
 public:
+  TypePtr getRef(TypePtr target, bool mut) {
+    auto &entry = cache[TypeKey{TypeKind::REF, 0, {target}, mut}];
+    if (!entry) {
+      entry = std::make_shared<RefType>(std::move(target), mut);
+    }
+    return entry;
+  }
+
   static bool isArray(const TypePtr &type) {
     return type->kind == TypeKind::ARRAY;
   }

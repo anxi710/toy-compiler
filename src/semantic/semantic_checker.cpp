@@ -120,6 +120,9 @@ SemanticChecker::visit(ast::FuncDecl &fdecl)
     checkReturnType(fdecl.body->type, fdecl.body->stmts.back()->pos);
   }
 
+  if (!reporter.hasErrs()) {
+    checkBorrows(fdecl);
+  }
   ctx.resetTempCnt();
 }
 
@@ -197,7 +200,7 @@ SemanticChecker::visit(ast::VarDeclStmt &vdstmt)
   }
 
   bool init = vdstmt.rval.has_value();
-  ctx.declareVar(vdstmt.name, vdstmt.mut, init, vdstmt.vartype.type, vdstmt.pos);
+  vdstmt.binding = ctx.declareVar(vdstmt.name, vdstmt.mut, init, vdstmt.vartype.type, vdstmt.pos);
 
   if (rval && rval->is_var) {
     // 如果用于初始化的表达式是一个变量，则去检查该变量是否已经初始化
@@ -355,11 +358,16 @@ SemanticChecker::visit(ast::Variable &var)
   }
 
   var.is_var = true;
+  var.place = ast::Expr::Place::DIRECT;
 }
 
 void
 SemanticChecker::visit(ast::ArrAcc &aacc)
 {
+  aacc.place = aacc.base->place;
+  if (aacc.idx->is_var) {
+    checkInit(*aacc.idx);
+  }
   // 检查数组访问对象是否初始化
   if (aacc.base->is_var) {
     checkInit(*aacc.base);
@@ -407,6 +415,7 @@ SemanticChecker::visit(ast::ArrAcc &aacc)
 void
 SemanticChecker::visit(ast::TupAcc &tacc)
 {
+  tacc.place = tacc.base->place;
   // 检查元组访问对象是否初始化
   if (tacc.base->is_var) {
     checkInit(*tacc.base);
@@ -430,7 +439,7 @@ SemanticChecker::visit(ast::TupAcc &tacc)
     );
     tacc.type = ast::Type{type::TypeFactory::ANY_TYPE};
     tacc.res_mut = true; // 避免报错过多
-  } else if (tacc.idx->value < 0 || tacc.idx->value > tuple_type->size()) {
+  } else if (tacc.idx->value < 0 || tacc.idx->value >= tuple_type->size()) {
     // 元组访问越界
     reporter.report(
       err::SemErrType::OUT_OF_BOUNDS_ACCESS,
@@ -451,17 +460,40 @@ SemanticChecker::visit(ast::TupAcc &tacc)
 }
 
 void
-SemanticChecker::visit(ast::AssignElem &aelem)
+SemanticChecker::visit(ast::RefExpr &expr)
 {
-  if (aelem.kind == ast::AssignElem::Kind::VARIABLE) {
-    aelem.is_var = true;
-    aelem.symbol = aelem.base->symbol;
-  } else {
-    aelem.is_var = false;
+  using Place = ast::Expr::Place;
+  auto &value = *expr.operand;
+  if (value.is_var) {
+    checkInit(value);
   }
 
-  aelem.type = aelem.base->type;
-  aelem.res_mut = aelem.base->res_mut;
+  auto type = value.type.type;
+  if (expr.op == ast::RefExpr::Op::DEREF) {
+    expr.place = Place::DEREF;
+    if (type->kind != type::TypeKind::REF) {
+      reporter.report(err::SemErrType::INVALID_DEREF,
+        std::format("无法解引用 {} 类型的值", type->str()), expr.pos, ctx.getCurScopeName());
+      expr.type = ast::Type{type::TypeFactory::ANY_TYPE};
+      return;
+    }
+    expr.type = ast::Type{type->getElemType()};
+    expr.res_mut = type->ref == type::RefKind::MUTABLE && value.place != Place::SHARED;
+    if (!expr.res_mut) {
+      expr.place = Place::SHARED;
+    }
+    return;
+  }
+
+  bool mut = expr.op == ast::RefExpr::Op::BORROW_MUT;
+  if (value.place == Place::NONE) {
+    reporter.report(err::SemErrType::INVALID_BORROW,
+      "只能借用变量、解引用或其元素", expr.pos, ctx.getCurScopeName());
+  } else if (mut && !value.res_mut) {
+    reporter.report(err::SemErrType::BORROW_IMMUTABLE,
+      "可变借用需要可变的存储位置", expr.pos, ctx.getCurScopeName());
+  }
+  expr.type = ast::Type{ctx.produceRefType(type, mut)};
 }
 
 void
@@ -542,6 +574,11 @@ SemanticChecker::visit(ast::CmpExpr &cexpr)
   cexpr.res_mut = false;
   cexpr.type = ast::Type{type::TypeFactory::BOOL_TYPE};
 
+  if ((cexpr.op == ast::CmpOper::EQ || cexpr.op == ast::CmpOper::NEQ)
+    && cexpr.lhs->type.type == type::TypeFactory::BOOL_TYPE
+    && cexpr.rhs->type.type == type::TypeFactory::BOOL_TYPE) {
+    return;
+  }
   if (cexpr.lhs->type != ast::Type{type::TypeFactory::INT_TYPE}
     || cexpr.rhs->type != ast::Type{type::TypeFactory::INT_TYPE})
   {
@@ -650,6 +687,7 @@ SemanticChecker::visit(ast::BracketExpr &bexpr)
       checkInit(*expr); // 检查变量是否初始化
     }
 
+    bexpr.place = expr->place;
     bexpr.res_mut = expr->res_mut;
     bexpr.type = inferType(expr->type);
   } else {
