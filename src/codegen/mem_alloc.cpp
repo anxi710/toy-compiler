@@ -11,30 +11,68 @@
 namespace cg {
 
 bool
+isRef(const type::TypePtr &type)
+{
+  return type && type->kind == type::TypeKind::REF;
+}
+
+bool
 isAggregate(const type::TypePtr &type)
 {
   return type && (type->kind == type::TypeKind::ARRAY || type->kind == type::TypeKind::TUPLE);
 }
 
-// Scalars, including bool, occupy one word. Aggregates concatenate their
-// elements recursively, so every field and array stride is word aligned.
 int
-layoutSize(const type::TypePtr &type)
+layoutAlign(const type::TypePtr &type)
 {
-  std::int64_t bytes = 0;
   if (type->kind == type::TypeKind::ARRAY) {
-    bytes = std::int64_t(type->size()) * layoutSize(type->getElemType());
-  } else if (type->kind == type::TypeKind::TUPLE) {
-    for (int i = 0; i < type->size(); ++i) {
-      bytes += layoutSize(type->getElemType(i));
-    }
-  } else if (type->kind != type::TypeKind::UNIT) {
-    return 4;
+    return layoutAlign(type->getElemType());
   }
+  if (type->kind == type::TypeKind::TUPLE) {
+    int alignment = 1;
+    for (int i = 0; i < type->size(); ++i) {
+      alignment = std::max(alignment, layoutAlign(type->getElemType(i)));
+    }
+    return alignment;
+  }
+  if (type->kind == type::TypeKind::UNIT) {
+    return 1;
+  }
+  return isRef(type) ? REG_SIZE : 4;
+}
+
+static int
+checkedSize(std::int64_t bytes)
+{
   if (bytes < 0 || bytes > INT_MAX) {
     throw std::runtime_error("Aggregate is too large for a stack frame");
   }
   return bytes;
+}
+
+// The end offset includes tail padding so the next array element stays aligned.
+int
+fieldOffset(const type::TypePtr &tuple, int index)
+{
+  std::int64_t offset = 0;
+  for (int i = 0; i < index; ++i) {
+    auto field = tuple->getElemType(i);
+    offset = alignUp(offset, layoutAlign(field)) + layoutSize(field);
+  }
+  auto next = index == tuple->size() ? tuple : tuple->getElemType(index);
+  return checkedSize(alignUp(offset, layoutAlign(next)));
+}
+
+int
+layoutSize(const type::TypePtr &type)
+{
+  if (type->kind == type::TypeKind::ARRAY) {
+    return checkedSize(std::int64_t(type->size()) * layoutSize(type->getElemType()));
+  }
+  if (type->kind == type::TypeKind::TUPLE) {
+    return fieldOffset(type, type->size());
+  }
+  return type->kind == type::TypeKind::UNIT ? 0 : layoutAlign(type);
 }
 
 int
@@ -50,23 +88,30 @@ MemAllocator::plan(const std::vector<ir::IRQuadPtr> &code, const sym::Function &
 {
   symtab.clear();
   size_t maxArgs = 0;
-  // Only access temporaries on the path to an assignment hold addresses.
-  // Other ASSIGN targets (e.g. if results) and for-loop elements hold values.
+  // Trace places through projection temps only. A for-loop INDEX defines a local
+  // copy, and a LOAD ends the path because its input is already a pointer.
   std::unordered_set<sym::ValuePtr> lvalues;
   for (const auto &quad : code | std::views::reverse) {
     const auto &dst = quad->dst.value;
     if (quad->op == ir::IROp::CALL) {
       maxArgs = std::max(maxArgs, quad->elems.size() + (dst && isAggregate(dst->type)));
     }
+    if (quad->op == ir::IROp::ADDR) {
+      symtab[quad->arg1.value].addressTaken = true;
+      lvalues.insert(quad->arg1.value);
+    }
     if (!dst || dst->kind != sym::Value::Kind::TEMP) {
       continue;
     }
     if (quad->op == ir::IROp::ASSIGN) {
       lvalues.insert(dst);
-    } else if ((quad->op == ir::IROp::INDEX || quad->op == ir::IROp::DOT)
-               && lvalues.contains(dst)) {
+    } else if (!lvalues.contains(dst)) {
+      continue;
+    } else if (quad->op == ir::IROp::INDEX || quad->op == ir::IROp::DOT) {
       symtab[dst].indirect = true;
       lvalues.insert(quad->arg1.value);
+    } else if (quad->op == ir::IROp::LOAD) {
+      symtab[dst].indirect = true;
     }
   }
   stackalloc.reset(maxArgs);
@@ -85,7 +130,7 @@ MemAllocator::read(const sym::ValuePtr &val, Register scratch)
       return *symbol.reg;
     }
     CHECK(!symbol.indirect && !isAggregate(val->type), "expected a scalar source");
-    stackalloc.access(out, "lw", scratch, symbol.stackloc);
+    stackalloc.access(out, isRef(val->type) ? "ld" : "lw", scratch, symbol.stackloc);
   }
   return scratch;
 }
@@ -102,7 +147,7 @@ MemAllocator::write(const sym::ValuePtr &val, Register src)
   const auto &symbol = symtab.at(val);
   CHECK(!symbol.indirect && !isAggregate(val->type), "expected a scalar destination");
   if (!symbol.reg) {
-    stackalloc.access(out, "sw", src, symbol.stackloc);
+    stackalloc.access(out, isRef(val->type) ? "sd" : "sw", src, symbol.stackloc);
   } else if (*symbol.reg != src) {
     std::println(out, "  mv {}, {}", *symbol.reg, src);
   }
@@ -123,11 +168,18 @@ MemAllocator::indirect(const sym::ValuePtr &value) const
 }
 
 void
-MemAllocator::saveAddress(const sym::ValuePtr &value, Register src)
+MemAllocator::load(const sym::ValuePtr &dst)
 {
-  const auto &symbol = symtab.at(value);
-  CHECK(symbol.indirect, "expected an address slot");
-  stackalloc.access(out, "sd", src, symbol.stackloc);
+  if (indirect(dst)) {
+    stackalloc.access(out, "sd", Register::T1, symtab.at(dst).stackloc);
+  } else if (isAggregate(dst->type)) {
+    address(Register::T0, dst);
+    copy(dst->type);
+  } else if (dst->type->kind != type::TypeKind::UNIT) {
+    auto reg = destination(dst);
+    std::println(out, "  {} {}, 0(t1)", isRef(dst->type) ? "ld" : "lw", reg);
+    write(dst, reg);
+  }
 }
 
 void
@@ -139,7 +191,7 @@ MemAllocator::address(Register dst, const sym::ValuePtr &value, int offset)
     stackalloc.access(out, "ld", dst, symbol.stackloc);
     return;
   }
-  CHECK(isAggregate(value->type), "expected an aggregate");
+  CHECK(symbol.stackloc >= 0, "expected a stack slot");
   offset += symbol.stackloc;
   if (fitsImm(offset)) {
     std::println(out, "  addi {}, sp, {}", dst, offset);
@@ -152,22 +204,26 @@ MemAllocator::address(Register dst, const sym::ValuePtr &value, int offset)
 // t0 and t1 hold the destination and source addresses. Equal-sized typed
 // subobjects are either identical or disjoint, so forward copies are safe.
 void
-MemAllocator::copy(int bytes)
+MemAllocator::copy(const type::TypePtr &type)
 {
+  int bytes = layoutSize(type);
+  int width = layoutAlign(type);
+  const auto loadOp = width == REG_SIZE ? "ld" : "lw";
+  const auto storeOp = width == REG_SIZE ? "sd" : "sw";
   if (bytes <= 16) {
-    for (int i = 0; i < bytes; i += 4) {
-      std::println(out, "  lw t6, {}(t1)", i);
-      std::println(out, "  sw t6, {}(t0)", i);
+    for (int i = 0; i < bytes; i += width) {
+      std::println(out, "  {} t6, {}(t1)", loadOp, i);
+      std::println(out, "  {} t6, {}(t0)", storeOp, i);
     }
     return;
   }
   std::println(out, "  li t2, {}", bytes);
   std::println(out, "2:");
-  std::println(out, "  lw t6, 0(t1)");
-  std::println(out, "  sw t6, 0(t0)");
-  std::println(out, "  addi t1, t1, 4");
-  std::println(out, "  addi t0, t0, 4");
-  std::println(out, "  addi t2, t2, -4");
+  std::println(out, "  {} t6, 0(t1)", loadOp);
+  std::println(out, "  {} t6, 0(t0)", storeOp);
+  std::println(out, "  addi t1, t1, {}", width);
+  std::println(out, "  addi t0, t0, {}", width);
+  std::println(out, "  addi t2, t2, -{}", width);
   std::println(out, "  bnez t2, 2b");
 }
 
@@ -175,12 +231,18 @@ void
 MemAllocator::store(const sym::ValuePtr &dst, const sym::ValuePtr &src, int offset)
 {
   address(Register::T0, dst, offset);
+  storeThrough(src);
+}
+
+void
+MemAllocator::storeThrough(const sym::ValuePtr &src)
+{
   if (isAggregate(src->type)) {
     address(Register::T1, src);
-    copy(layoutSize(src->type));
+    copy(src->type);
   } else {
     auto reg = read(src, Register::T1);
-    std::println(out, "  sw {}, 0(t0)", reg);
+    std::println(out, "  {} {}, 0(t0)", isRef(src->type) ? "sd" : "sw", reg);
   }
 }
 
@@ -210,7 +272,7 @@ MemAllocator::allocArgv(const sym::Function &func)
       if (src != Register::T1) {
         std::println(out, "  mv t1, {}", src);
       }
-      copy(layoutSize(arg->type));
+      copy(arg->type);
     } else {
       write(arg, src);
     }
@@ -249,7 +311,7 @@ MemAllocator::returnAggregate(const sym::ValuePtr &value)
   stackalloc.access(out, "ld", Register::A0, resultSlot);
   std::println(out, "  mv t0, a0");
   address(Register::T1, value);
-  copy(layoutSize(value->type));
+  copy(value->type);
 }
 
 } // namespace cg

@@ -81,6 +81,11 @@ liveness(std::vector<Block> &blocks)
 struct Interval {
   Symbol &home;
   size_t start, end;
+  int width;
+
+  void spill(StackAllocator &stack) {
+    home.stackloc = stack.alloc(width, width);
+  }
 };
 
 // Poletto & Sarkar, Fig. 1. Fix each home before emission, including any
@@ -111,12 +116,12 @@ linearScan(std::vector<Interval *> &order, const std::vector<size_t> &calls, Sta
         return !crosses || isCallee(*item->home.reg);
       });
       if (victim == active.rend() || (*victim)->end <= cur->end) {
-        cur->home.stackloc = stack.alloc(4);
+        cur->spill(stack);
         continue;
       }
       cur->home.reg = (*victim)->home.reg;
       (*victim)->home.reg.reset();
-      (*victim)->home.stackloc = stack.alloc(4);
+      (*victim)->spill(stack);
       active.erase(std::next(victim).base());
     }
     ASSERT_MSG(!crosses || isCallee(*cur->home.reg), "caller-saved value spans a call");
@@ -150,17 +155,17 @@ allocateRegisters(const std::vector<ir::IRQuadPtr> &code, const sym::Function &f
           return;
         }
         auto &home = locations[value];
-        if (home.indirect || isAggregate(value->type)) {
+        if (home.indirect || home.addressTaken || isAggregate(value->type)) {
           if (home.stackloc < 0) {
             home.stackloc = home.indirect ? stack.alloc(REG_SIZE, REG_SIZE)
-                                          : stack.alloc(layoutSize(value->type));
+                                          : stack.alloc(layoutSize(value->type), layoutAlign(value->type));
           }
           return;
         }
         if (value->type->kind == type::TypeKind::UNIT) {
           return;
         }
-        auto [it, inserted] = intervals.try_emplace(value, home, pos, pos);
+        auto [it, inserted] = intervals.try_emplace(value, home, pos, pos, layoutSize(value->type));
         if (inserted) {
           order.push_back(&it->second);
         }
@@ -184,7 +189,7 @@ allocateRegisters(const std::vector<ir::IRQuadPtr> &code, const sym::Function &f
       for (const auto &elem : quad.elems) {
         visit(elem.value, false);
       }
-      visit(quad.dst.value, true);
+      visit(quad.dst.value, quad.op != ir::IROp::STORE);
     }
   }
 

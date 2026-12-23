@@ -7,7 +7,10 @@
 
 namespace cg {
 
+bool isRef(const type::TypePtr &type);
 bool isAggregate(const type::TypePtr &type);
+int layoutAlign(const type::TypePtr &type);
+int fieldOffset(const type::TypePtr &tuple, int index);
 int layoutSize(const type::TypePtr &type);
 int getConstantVal(const sym::ValuePtr &val);
 
@@ -27,12 +30,13 @@ public:
   void returnAggregate(const sym::ValuePtr &value);
 
   void address(Register dst, const sym::ValuePtr &value, int offset = 0);
-  void saveAddress(const sym::ValuePtr &value, Register src);
+  void load(const sym::ValuePtr &dst); // Read from the address in t1.
   void store(const sym::ValuePtr &dst, const sym::ValuePtr &src, int offset = 0);
-  void copy(int bytes);
+  void storeThrough(const sym::ValuePtr &src); // Write to the address in t0.
   bool indirect(const sym::ValuePtr &value) const;
 
 private:
+  void copy(const type::TypePtr &type);
   std::ostream &out;
   StackAllocator &stackalloc;
   Locations symtab;

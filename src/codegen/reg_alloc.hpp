@@ -13,6 +13,7 @@ class StackAllocator;
 struct Symbol {
   std::optional<Register> reg;
   int stackloc = -1;
+  bool addressTaken = false;
   bool indirect = false; // A saved element address occupies a doubleword.
 };
 
