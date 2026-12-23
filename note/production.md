@@ -127,7 +127,8 @@
 
 `&mut` - 可变引用；`&` - 不可变引用；`*` - 解引用
 
-- AssignElem -> *Variable
+- Factor -> "*" Factor
+- AssignElem -> "*" Factor
 
 **7.1 函数表达式块（前置规则 1.2, 3.1）**:
 
@@ -168,7 +169,7 @@
 
 - InnerVarDecl -> ("mut")? "\<ID\>"
 
-- Type -> "i32" | "bool" | ArrayType | "()" | TupleType
+- Type -> "i32" | "bool" | ArrayType | "()" | TupleType | "&" ("mut")? Type
 - ArrayType -> "[" Type ";" "\<NUM\>" "]"
 - TupleType -> "(" Type "," TypeList ")"
 - TypeList -> $\epsilon$ | Type ("," Type)*
@@ -194,7 +195,7 @@
 - Expr -> RetExpr | BreakExpr | ContinueExpr | AssignExpr | CmpExpr | IfExpr | LoopExpr | WhileLoopExpr | ForLoopExpr | StmtBlockExpr
 
 - AssignExpr -> AssignElem "=" Expr
-- AssignElem -> Variable | ArrayAccess | TupleAccess
+- AssignElem -> Variable | ArrayAccess | TupleAccess | "*" Factor
 - ArrayAccess -> Value "[" Expr "]"
 - TupleAccess -> Value "." "\<NUM\>"
 - Value -> BracketExpr | CallExpr | Variable
@@ -206,7 +207,7 @@
 - AddExpr -> (AddExpr [+ | -])* MulExpr
 - MulExpr -> (MulExpr [\* | /])* Factor
 
-- Factor -> Element | ArrayElems | TupleAssign
+- Factor -> Element | ArrayElems | TupleElems | "&" ("mut")? Factor | "*" Factor
 - ArrayElems -> "[" (Expr)? ("," Expr)* "]"
 - TupleElems -> "(" (Expr "," TupleElem)? ")"
 - TupleElem -> $\epsilon$ | Expr ("," Expr)*
@@ -228,3 +229,11 @@
 
 - BreakStmt -> "break" (Expr)? ";"
 - Continue -> "continue" ";"
+
+## 实现说明
+
+- 6.2 的借用和解引用可嵌套，支持 `(*r).0`、`(*r)[i]` 等可赋值位置。按词法作用域检查借用冲突和悬垂引用。取址、解引用读取和写入分别使用 `ADDR`、`LOAD`、`STORE`。
+- 两个 `bool` 值只支持 `==` 和 `!=` 比较。`for` 遍历数组时按元素类型绑定循环变量，包括布尔值、数组、元组和引用。
+- IR 默认不优化（`-O0`）。`-O`、`-O1` 或 `--opt` 启用常量折叠、传播和死代码消除。后端依据控制流图（CFG）和活跃变量分析进行线性扫描寄存器分配。
+- RV64 前 8 个参数槽使用 `a0` 至 `a7`，其余走栈。所有数组和元组返回值均使用 `a0` 中的隐藏结果指针（`sret`）。这与 LP64 C 的小聚合寄存器返回约定不同，C 包装函数须显式传入首个指针参数。
+- `make test` 检查编译结果和诊断。`make test-rv64` 用可用的 Unicorn 和 QEMU 执行默认及 `-O` 生成的代码，缺少工具时跳过。
