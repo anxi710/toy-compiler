@@ -69,8 +69,8 @@ Compiler::generateIR(const std::string &file, bool print, bool optimize)
   if (!ast_root && !reporter->hasErrs()) {
     ast_root = parser->parseProgram();
   }
+  reporter->displayDiagnostics();
   if (reporter->hasErrs()) {
-    reporter->displayErrs();
     return false;
   }
 

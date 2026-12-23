@@ -1,6 +1,7 @@
 """Run the compiler on each fixture without assembling or executing RISC-V code."""
 
 import os
+import re
 import subprocess
 import tempfile
 from collections import Counter
@@ -101,10 +102,96 @@ FRONTEND_CASES = {
     "invalid-deref": ("fn f(x: i32) { *x; }", "InvalidDereference"),
     "borrow-conflict": ("fn f(mut x: i32) { let r = &x; let s = &mut x; }", "BorrowConflict"),
     "dangling": ("fn f() -> &i32 { let x = 1; &x }", "DanglingReference"),
+    "shared-let": ("fn f(mut a: i32) -> i32 { let r = &mut a; let s: &i32 = r; "
+                   "let t: &i32 = r; *s + *t }", None),
+    "shared-direct": ("fn f(mut x: i32) -> i32 { let s: &i32 = &mut x; *s }", None),
+    "shared-call": ("fn read(x: &i32) -> i32 { *x } fn f(mut a: i32) -> i32 { "
+                    "let r = &mut a; let b = read(r); *r = 3; read(r) + b }", None),
+    "shared-return": ("fn f(x: &mut i32) -> &i32 { x } "
+                      "fn g(x: &mut i32) -> &i32 { return x; }", None),
+    "shared-assign": ("fn f(r: &mut i32) -> i32 { let s: &i32; s = r; *s }", None),
+    "shared-aggregate": ("fn f(x: &mut i32, y: &mut i32) -> i32 { "
+                         "let t: (&i32, [&i32; 2]) = (x, [x, y]); *t.0 + *t.1[1] }", None),
+    "shared-mixed": ("fn f(mut x: i32, y: i32) -> i32 { "
+                     "let a: [&i32; 2] = [&mut x, &y]; *a[0] }", None),
+    "shared-branch": ("fn f(b: bool, x: &mut i32, y: &i32) -> &i32 { if b { x } else { y } }", None),
+    "shared-mutation": ("fn f(x: &mut i32) { let s: &i32 = x; *s = 2; }", "AssignImmutable"),
+    "shared-conflict": ("fn f(x: &mut i32) { let s: &i32 = x; *x = 2; *s; }", "BorrowConflict"),
+    "shared-dangling": ("fn f() -> &i32 { let mut a = 1; let r = &mut a; r }", "DanglingReference"),
+    "reverse-let": ("fn f(r: &i32) { let s: &mut i32 = r; }", "TypeMismatch"),
+    "reverse-arg": ("fn f(r: &i32) { g(r); } fn g(x: &mut i32) {}", "ArgTypeMismatch"),
+    "reverse-return": ("fn f(r: &i32) -> &mut i32 { r }", "FuncReturnMismatch"),
+    "reverse-array": ("fn f(r: &i32) { let a: [&mut i32; 1] = [r]; }", "TypeMismatch"),
+    "invariant-target": ("fn f(r: &mut &mut i32) { let s: &mut &i32 = r; }", "TypeMismatch"),
+    "last-write": ("fn f() -> i32 { let mut a = 1; let r = &mut a; *r = 2; let b = a; b }", None),
+    "last-read": ("fn f(mut a: i32) { let r = &a; *r; let s = &mut a; *s = 2; }", None),
+    "last-call": ("fn read(x: &i32) -> i32 { *x } fn f(mut a: i32) -> i32 { "
+                  "let r = &mut a; read(r); a }", None),
+    "last-reborrow": ("fn f(r: &mut i32) { let s: &i32 = r; *s; *r = 2; }", None),
+    "last-chain": ("fn f(mut a: i32) -> i32 { let r = &mut a; let s: &i32 = r; "
+                   "let b = *s; *r = 2; b + a }", None),
+    "last-explicit": ("fn f(mut a: i32) -> i32 { let r = &mut a; let s = &mut *r; "
+                      "*s = 1; *r = 2; a }", None),
+    "last-projection": ("fn f(mut a: [i32; 2]) -> i32 { let r = &mut a[0]; *r = 1; a[0] }", None),
+    "live-chain": ("fn f(mut a: i32) { let r = &mut a; let s: &i32 = r; "
+                   "let t = s; *s; a = 1; *t; }", "BorrowConflict"),
+    "still-live": ("fn f(mut a: i32) { let r = &mut a; *r = 2; a; *r; }", "BorrowConflict"),
+    "live-reborrow": ("fn f(mut a: i32) { let r = &a; let s = &mut a; *r; }", "BorrowConflict"),
+    "live-alias": ("fn f(mut a: i32) { let r = &a; let s = r; *r; a = 1; *s; }", "BorrowConflict"),
+    "live-aggregate": ("fn f(mut a: i32) { let r = &a; let t = (r,); *r; a = 2; *t.0; }",
+                       "BorrowConflict"),
+    "live-returned-ref": ("fn id(r: &i32) -> &i32 { r } fn f(mut a: i32) { "
+                          "let r = &a; let s = id(r); *r; a = 2; *s; }", "BorrowConflict"),
+    "live-loop": ("fn f(mut a: i32) { let r = &mut a; while true { *r = 1; a; } }",
+                  "BorrowConflict"),
+    "shadow-loan": ("fn f(mut a: i32) { let r = &mut a; { let r = 1; r; } a; *r; }",
+                    "BorrowConflict"),
+    "same-statement": ("fn f(mut a: i32) { let r = &mut a; *r = a; }", "BorrowConflict"),
+    "for-counter": ("fn f() -> i32 { let mut x = 0; for mut i in 0..2 { i = i + 1; x = i; } x }", None),
+    "for-end": ("fn f() -> i32 { let mut n = 2; for i in 0..n { n = n - 1; } n }", None),
+    "for-start": ("fn f(mut n: i32) { for i in n..{ n = 5; 2 } { n = n + i; } }", None),
+    "for-copy": ("fn f() -> i32 { let mut a = [0, 1]; for v in a { a[1] = v; } a[1] }", None),
+    "for-control": ("fn f() { for i in 2..2 { break; } for i in 5..2 { continue; } "
+                    "for i in 0..3 { for j in [0, 1] { if i == j { continue; } break; } } }", None),
+    "recover-statements": ("fn f() { let a = ; let b = ; } fn g() { let c = ; }", "UnexpectedToken"),
+    "recover-items": ("fn bad(x: ) {} fn a() { let x = ; fn b() { let y = ; }", "UnexpectedToken"),
+    "recover-scopes": ("fn f() { true && ; if true {} else ; while true ; let a = ; }",
+                       "UnexpectedToken"),
+    "warn-return": ("fn f() { return; 1; 2; }", None),
+    "warn-short-circuit": ("fn f(b: bool) -> i32 { loop { b && { break 1; true }; break 0; } }", None),
+    "warn-unreachable-tail": ("fn f(x: &i32) { return; (x, x) }", None),
+    "warn-conditional-break": ("fn f(b: bool) -> i32 { loop { if b { break; } return 1; } 2 }", None),
+    "warn-jumps": ("fn f() { while true { continue; 1; } loop { break; 1; } 2; }", None),
+    "warn-shadow": ("fn f() { let x = 1; let x = 2; let _quiet = 3; &x; }", None),
+    "warn-with-error": ("fn f() { let a = 1; return; missing(); }", "UndefinedFunction"),
+    "warn-none": ("fn f(x: i32) { let mut a = x; &mut a; let b = 1; &b; {} }", None),
     "for-bool": ("fn f(a: [bool; 3]) { for b in a { let x: bool = b; } }", None),
     "for-array": ("fn f(a: [[i32; 2]; 3]) { for row in a { row[1]; } }", None),
     "for-tuple": ("fn f(a: [(i32, i32); 2]) { for t in a { t.0; } }", None),
     "for-ref": ("fn f(a: [&i32; 2]) { for r in a { *r; } }", None),
+}
+
+
+DIAGNOSTICS = {
+    "recover-statements": {"Error[UnexpectedToken]": 3},
+    "recover-items": {"Error[UnexpectedToken]": 4},
+    "recover-scopes": {"Error[UnexpectedToken]": 4},
+    "warn-return": {"Warning[UnreachableCode]": 1},
+    "warn-short-circuit": {"Warning[UnreachableCode]": 1},
+    "warn-unreachable-tail": {"Warning[UnreachableCode]": 1},
+    "warn-conditional-break": {"Warning[": 0},
+    "warn-jumps": {"Warning[UnreachableCode]": 2},
+    "warn-shadow": {"Warning[UnusedVariable]": 1},
+    "warn-with-error": {"Warning[UnusedVariable]": 1, "Warning[UnreachableCode]": 1},
+    "warn-none": {"Warning[": 0},
+}
+
+# Match the values used inside the loop against the snapshots before its header.
+LOOP_IR = {
+    "for-counter": rb"(%\d+) = 0.*?_start:.*?if \1 >= .*?::i = \1\b.*?\1 = \1 \+ 1",
+    "for-end": rb"(%\d+) = f::n.*?_start:.*?if %\d+ >= \1 goto",
+    "for-start": rb"(%\d+) = f::n.*?f::n = 5.*?_start:.*?if \1 >=",
+    "for-copy": rb"(%\d+) = f::a.*?_start:.*?::v = \1\[",
 }
 
 
@@ -137,6 +224,14 @@ def run(source, mode, error, opt="", expected=None):
                     print(f"FAIL {name} output differs from equivalent option")
                     return "FAIL", None
 
+        for diagnostic, count in DIAGNOSTICS.get(source.stem, {}).items():
+            if result.stderr.count(diagnostic) != count:
+                print(f"FAIL {name} expected {count} occurrences of {diagnostic}")
+                ok = False
+        if data and mode == "--ir" and not opt and source.stem in LOOP_IR:
+            if not re.search(LOOP_IR[source.stem], data, re.DOTALL):
+                print(f"FAIL {name} missing loop snapshot")
+                ok = False
         if not ok:
             print(f"FAIL {name} expected {error or 'output'}, "
                   f"got exit {result.returncode}, files {[p.name for p in outputs]}")

@@ -82,11 +82,43 @@ inferType(const ast::Type &type)
   return type;
 }
 
+// A shared reborrow changes only the outer permission, never the referent.
+static bool
+canCoerce(const type::TypePtr &actual, const type::TypePtr &expected)
+{
+  if (actual == expected) return true;
+  if (actual->kind != expected->kind) return false;
+  if (actual->kind == type::TypeKind::REF) {
+    return actual->ref == type::RefKind::MUTABLE && expected->ref == type::RefKind::IMMUTABLE
+      && actual->getElemType() == expected->getElemType();
+  }
+  if (type::TypeFactory::isArray(actual)) {
+    return actual->size() == expected->size()
+      && canCoerce(actual->getElemType(), expected->getElemType());
+  }
+  if (type::TypeFactory::isTuple(actual) && actual->size() == expected->size()) {
+    for (int i = 0; i < actual->size(); ++i) {
+      if (!canCoerce(actual->getElemType(i), expected->getElemType(i))) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+void
+SemanticChecker::warnUnused(const sym::ValuePtr &binding)
+{
+  if (!binding->name.starts_with('_') && !uses.contains(binding)) {
+    reporter.warn(err::WarningType::UNUSED_VARIABLE,
+      std::format("变量 '{}' 未使用", binding->name), binding->pos);
+  }
+}
+
 void
 SemanticChecker::checkReturnType(const ast::Type &actual, util::Position pos)
 {
   const auto &expected = ctx.getCurFuncType();
-  if (expected != actual.type) {
+  if (!canCoerce(actual.type, expected)) {
     reporter.report(
       err::SemErrType::RETTYPE_MISMATCH,
       std::format("返回类型 {} 与函数 {} 声明的 {} 不一致",
@@ -123,6 +155,7 @@ SemanticChecker::visit(ast::FuncDecl &fdecl)
   if (!reporter.hasErrs()) {
     checkBorrows(fdecl);
   }
+  uses.clear();
   ctx.resetTempCnt();
 }
 
@@ -146,8 +179,19 @@ SemanticChecker::visit(ast::StmtBlockExpr &sbexpr)
   // 检查语句块中是否有 return 表达式
   ReturnChecker rchecker;
   sbexpr.accept(rchecker);
-  sbexpr.has_ret = rchecker.has_ret;
+  sbexpr.has_ret = rchecker.has_ret && !rchecker.may_break;
   sbexpr.res_mut = false;
+
+  bool warned = false;
+  for (const auto &stmt : sbexpr.stmts) {
+    if (stmt->unreachable && !warned && stmt->kind != ast::Stmt::Kind::EMPTY) {
+      reporter.warn(err::WarningType::UNREACHABLE_CODE, "无法执行到此语句", stmt->pos);
+      warned = true;
+    }
+    if (stmt->kind == ast::Stmt::Kind::DECL) {
+      warnUnused(static_cast<ast::VarDeclStmt &>(*stmt).binding);
+    }
+  }
 
   if (sbexpr.stmts.empty()) {
     sbexpr.type = ast::Type{type::TypeFactory::UNIT_TYPE};
@@ -179,7 +223,7 @@ SemanticChecker::visit(ast::VarDeclStmt &vdstmt)
   auto rval = vdstmt.rval.value_or(nullptr);
   if (vdstmt.vartype.type != type::TypeFactory::UNKNOWN_TYPE) {
     // let (mut)? <ID> : Type ;
-    if (rval && vdstmt.vartype != rval->type) {
+    if (rval && vdstmt.vartype != rval->type && !canCoerce(rval->type.type, vdstmt.vartype.type)) {
       // let (mut)? <ID> : Type = Expr ;
       reporter.report(
         err::SemErrType::TYPE_MISMATCH,
@@ -344,6 +388,7 @@ SemanticChecker::visit(ast::Variable &var)
     var.type = ast::Type{val->type};
     var.res_mut = val->mut;
     var.symbol = val;
+    ++uses[val];
   } else {
     reporter.report(
       err::SemErrType::UNDECLARED_VAR,
@@ -535,7 +580,7 @@ SemanticChecker::visit(ast::AssignExpr &aexpr)
     return;
   }
 
-  if (aexpr.lval->type != aexpr.rval->type) {
+  if (aexpr.lval->type != aexpr.rval->type && !canCoerce(aexpr.rval->type.type, aexpr.lval->type.type)) {
     reporter.report(
       err::SemErrType::ASSIGN_MISMATCH,
       std::format(
@@ -659,7 +704,11 @@ SemanticChecker::visit(ast::ArrElems &aelems)
 
   ast::Type type = aelems.elems[0]->type;
   for (const auto &elem : aelems.elems) {
-    if (elem->type != type) {
+    if (elem->type != type && !canCoerce(elem->type.type, type.type)) {
+      if (canCoerce(type.type, elem->type.type)) {
+        type = elem->type;
+        continue;
+      }
       reporter.report(
         err::SemErrType::TYPE_MISMATCH,
         std::format(
@@ -767,29 +816,17 @@ SemanticChecker::visit(ast::CallExpr &cexpr)
   } // end if
 
   // 检查参数类型是否匹配
-  auto aparam_types = cexpr.argv
-    | std::views::transform([](const auto &arg) {
-        return arg->type.type;
-      })
-    | std::ranges::to<std::vector<type::TypePtr>>();
-
-  auto fparam_types = func->argv
-    | std::views::transform([](const auto &arg) {
-        return arg->type;
-      })
-    | std::ranges::to<std::vector<type::TypePtr>>();
-
-  // 依次检查各实形参类型是否匹配
-  for (std::size_t i = 0; i < aparam_types.size(); ++i) {
-    if (aparam_types[i] != fparam_types[i]) {
-      // 使用 type::TypePtr 裸指针进行相等判断，避免 Any Type 泄露导致判断错误
+  for (std::size_t i = 0; i < cexpr.argv.size(); ++i) {
+    const auto &actual = cexpr.argv[i]->type.type;
+    const auto &expected = func->argv[i]->type;
+    if (!canCoerce(actual, expected)) {
       reporter.report(
         err::SemErrType::ARG_TYPE_MISMATCH,
         std::format(
           "第 {} 个参数形参类型为 {}，但实参类型为 {}",
           i + 1,
-          fparam_types[i]->str(),
-          aparam_types[i]->str()
+          expected->str(),
+          actual->str()
         ),
         cexpr.pos,
         ctx.getCurScopeName()
@@ -829,7 +866,12 @@ SemanticChecker::visit(ast::IfExpr &iexpr)
 
   // 检查 else if 和 else 分支的类型是否和推导的类型一致
   for (const auto &eclause : iexpr.elses) {
-    if (!eclause->body->has_ret && eclause->body->type != type) {
+    if (!eclause->body->has_ret && eclause->body->type != type
+        && !canCoerce(eclause->body->type.type, type.type)) {
+      if (canCoerce(type.type, eclause->body->type.type)) {
+        type = eclause->body->type;
+        continue;
+      }
       // 如果分支不含 return 且该分支的类型与推导的类型不一致
       // 则需要报错！
       reporter.report(
@@ -910,6 +952,7 @@ SemanticChecker::visit(ast::WhileLoopExpr &wlexpr)
 void
 SemanticChecker::visit(ast::ForLoopExpr &flexpr)
 {
+  warnUnused(flexpr.binding);
   // 检查 while 循环体的类型是否为 ()；
   //   Tips: break 在 BreakExpr 中就已经检查了，不需要额外检查
   //         Iterable 也在相应 visit 函数中做了检查！

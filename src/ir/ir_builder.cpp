@@ -721,70 +721,26 @@ IRBuilder::visit(ast::ForLoopExpr &flexpr)
   pushbackLabel(flexpr.ircode, prefix);
 }
 
-/**
- * @brief Generates intermediate representation (IR) code for an range expression AST node,
- *        typically used in for-loop constructs.
- *
- * This method constructs the IR code sequence for iterating over an range expression,
- * handling initialization, loop variable increment, and loop termination condition.
- * It assumes that the loop iterator has already been declared in the current scope.
- *
- * The generated IR performs the following steps:
- * 1. Concatenates the IR code for the range expression's start and end expressions.
- * 2. Initializes the loop iterator to (start - 1).
- * 3. Emits a label marking the start of the loop.
- * 4. Increments the iterator by 1 and assigns it back.
- * 5. Emits a conditional branch to the loop end
- *    if the iterator is less than the range expression's end.
- * 6. Stores the resulting IR code in the range exprssion node.
- *
- * @param range_expr Reference to the AST range expression node to process.
- */
 void
 IRBuilder::visit(ast::RangeExpr &range_expr)
 {
-  auto codes = concatIrcode(
-    range_expr.start->ircode,
-    range_expr.end->ircode
-  );
-
-  auto curforscope = ctx.getCurScope();
-  std::string curfuncname = ctx.getCurFuncName();
-  std::string prefix = std::format("{}_{}", curfuncname, curforscope.name);
-  CHECK(curforscope.val.has_value(), "for loop iterator didn't declared");
-  auto iter = curforscope.val.value();
-
+  auto scope = ctx.getCurScope();
+  auto prefix = std::format("{}_{}", ctx.getCurFuncName(), scope.name);
+  auto counter = ctx.produceTemp(range_expr.pos, type::TypeFactory::INT_TYPE);
+  auto end = ctx.produceTemp(range_expr.pos, type::TypeFactory::INT_TYPE);
   auto one = ctx.declareConst(1, range_expr.pos);
-  codes.push_back(
-    QuadFactory::makeOperation(
-      IROp::SUB,
-      range_expr.start->symbol,
-      one,
-      iter
-    )
-  );
 
-  codes.push_back(
-    QuadFactory::makeLabel(std::format("{}_start", prefix))
-  );
-
-  auto temp = ctx.produceTemp(range_expr.pos, type::TypeFactory::INT_TYPE);
-  codes.push_back(
-    QuadFactory::makeOperation(IROp::ADD, iter, one, temp)
-  );
-  codes.push_back(
-    QuadFactory::makeAssign(temp, iter)
-  );
-
-  codes.push_back(
-    QuadFactory::makeBge(
-      iter,
-      range_expr.end->symbol,
-      std::format("{}_end", prefix)
-    )
-  );
-
-  range_expr.ircode = std::move(codes);
+  // Snapshot the start before evaluating a possibly side-effecting endpoint.
+  auto &code = range_expr.ircode;
+  code = range_expr.start->ircode;
+  code.push_back(QuadFactory::makeAssign(range_expr.start->symbol, counter));
+  code.append_range(range_expr.end->ircode);
+  code.push_back(QuadFactory::makeAssign(range_expr.end->symbol, end));
+  code.push_back(QuadFactory::makeLabel(prefix + "_start"));
+  code.push_back(QuadFactory::makeBge(counter, end, prefix + "_end"));
+  code.push_back(QuadFactory::makeAssign(counter, scope.val.value()));
+  // Advance before the body so continue can jump straight to the comparison.
+  code.push_back(QuadFactory::makeOperation(IROp::ADD, counter, one, counter));
 }
 
 /**
@@ -807,6 +763,8 @@ void
 IRBuilder::visit(ast::IterableVal &iter)
 {
   auto codes = iter.value->ircode;
+  auto array = ctx.produceTemp(iter.pos, iter.type.type);
+  codes.push_back(QuadFactory::makeAssign(iter.symbol, array));
 
   auto curforscope = ctx.getCurScope();
   std::string curfuncname = ctx.getCurFuncName();
@@ -848,7 +806,7 @@ IRBuilder::visit(ast::IterableVal &iter)
   codes.push_back(
     QuadFactory::makeOperation(
       IROp::INDEX,
-      iter.symbol,
+      array,
       index,
       for_it
     )

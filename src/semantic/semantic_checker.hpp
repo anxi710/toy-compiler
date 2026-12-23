@@ -1,5 +1,7 @@
 #pragma once
 
+#include <unordered_map>
+
 #include "ast.hpp"
 #include "crtp_visitor.hpp"
 #include "semantic_context.hpp"
@@ -54,10 +56,12 @@ public:
 private:
   void checkBorrows(ast::FuncDecl &func);
   void checkInit(ast::Expr &expr);
+  void warnUnused(const sym::ValuePtr &binding);
   void checkReturnType(const ast::Type &actual, util::Position pos);
   void checkCondition(ast::Expr &cond, util::Position pos);
 
 private:
+  std::unordered_map<sym::ValuePtr, size_t> uses;
   SemanticContext  &ctx;      // semantic context
   err::ErrReporter &reporter; // error reporter
 };

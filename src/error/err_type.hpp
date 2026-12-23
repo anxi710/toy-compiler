@@ -10,6 +10,8 @@ namespace err {
 
 class ErrReporter;
 
+enum class WarningType : std::uint8_t { UNREACHABLE_CODE, UNUSED_VARIABLE };
+
 // 词法错误码
 enum class LexErrType : std::uint8_t {
   UNKNOWN_TOKEN, // 未知的 token

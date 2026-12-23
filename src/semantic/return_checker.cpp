@@ -1,5 +1,3 @@
-#include <algorithm>
-
 #include "return_checker.hpp"
 
 namespace sem {
@@ -8,11 +6,10 @@ void
 ReturnChecker::visit(ast::StmtBlockExpr &sbexpr)
 {
   for (const auto &stmt : sbexpr.stmts) {
-    if (!has_ret) {
+    stmt->unreachable = has_ret || jumps;
+    if (!stmt->unreachable) {
       stmt->accept(*this);
     }
-    // TODO: 可以选择报告一个 warning
-    stmt->unreachable = has_ret;
   }
 }
 
@@ -42,6 +39,8 @@ ReturnChecker::visit(ast::BreakExpr &bexpr)
   if (bexpr.value.has_value()) {
     bexpr.value.value()->accept(*this);
   }
+  jumps = true;
+  may_break = true;
 }
 
 void
@@ -61,29 +60,20 @@ ReturnChecker::visit(ast::BracketExpr &bexpr)
 void
 ReturnChecker::visit(ast::IfExpr &iexpr)
 {
-  // 如果没有 else 分支或最后不是无条件 else，则不满足全路径返回
-  if (iexpr.elses.empty() || iexpr.elses.back()->cond.has_value()) {
-    has_ret = false;
-    return;
+  bool exhaustive = !iexpr.elses.empty() && !iexpr.elses.back()->cond.has_value();
+  ReturnChecker first;
+  iexpr.body->accept(first);
+  may_break |= first.may_break;
+  has_ret = exhaustive && first.has_ret;
+  bool stops = exhaustive && (first.has_ret || first.jumps);
+  for (const auto &clause : iexpr.elses) {
+    ReturnChecker branch;
+    clause->accept(branch);
+    may_break |= branch.may_break;
+    has_ret &= branch.has_ret;
+    stops &= branch.has_ret || branch.jumps;
   }
-
-  // 路径覆盖
-  // 检查 if 主体是否有 return
-  ReturnChecker checker;
-  iexpr.body->accept(checker);
-  bool if_has_ret = checker.has_ret;
-
-  // 所有 else 分支都必须 return
-  bool else_has_ret = std::ranges::all_of(
-    iexpr.elses,
-    [](const auto &eclause) {
-      ReturnChecker checker;
-      eclause->accept(checker);
-      return checker.has_ret;
-    }
-  );
-
-  has_ret = if_has_ret && else_has_ret;
+  jumps = stops && !has_ret;
 }
 
 void
@@ -110,7 +100,7 @@ void
 ReturnChecker::visit(ast::LoopExpr &lexpr)
 {
   // 认为 loop 表达式一定会执行
-  lexpr.body->accept(*this);
+  has_ret = lexpr.body->has_ret;
 }
 
 } // namespace sem
