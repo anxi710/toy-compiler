@@ -27,6 +27,7 @@
   _(ExprStmt) \
   _(EmptyExpr) \
   _(BracketExpr) \
+  _(RefExpr) \
   _(AssignElem) \
   _(Variable) \
   _(ArrAcc) \

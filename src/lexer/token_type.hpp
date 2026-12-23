@@ -44,6 +44,7 @@ namespace lex {
   _(PLUS)       \
   _(ASSIGN)     \
   _(MINUS)      \
+  _(AMP)        \
   _(MUL)        \
   _(DIV)        \
   _(GT)         \

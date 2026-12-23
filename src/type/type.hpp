@@ -63,7 +63,7 @@ namespace type {
 // 类型种类
 enum class TypeKind : std::uint8_t {
   I32, BOOL, UNIT, // 基础类型
-  ARRAY, TUPLE,    // 复合类型
+  ARRAY, TUPLE, REF,    // 复合类型
   UNKNOWN,
   ANY // 通用类型，用于匹配任意类型
 };
@@ -151,6 +151,23 @@ struct BoolType : Type {
   [[nodiscard]] std::string str() const override { return "bool"; }
 };
 using BoolTypePtr = std::shared_ptr<BoolType>;
+
+struct RefType : Type {
+  TypePtr target;
+
+  RefType(TypePtr target, bool mut)
+    : Type(TypeKind::REF), target(std::move(target))
+  {
+    ref = mut ? RefKind::MUTABLE : RefKind::IMMUTABLE;
+    memory = 8; // RV64
+    iterable = false;
+  }
+
+  [[nodiscard]] std::string str() const override {
+    return (ref == RefKind::MUTABLE ? "&mut " : "&") + target->str();
+  }
+  TypePtr getElemType(int = 0) override { return target; }
+};
 
 struct ArrayType : Type {
   int     m_size;

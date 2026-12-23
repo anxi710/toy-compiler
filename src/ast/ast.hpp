@@ -27,6 +27,7 @@
 #include <memory>
 #include <vector>
 
+#include "oop_visitor.hpp"
 #include "position.hpp"
 #include "type_factory.hpp"
 
@@ -45,8 +46,6 @@ using ValuePtr = std::shared_ptr<Value>;
 } // namespace sym
 
 namespace ast {
-
-class OOPVisitor;
 
 /// 所有 AST 结点的基类
 struct Node {
@@ -168,6 +167,7 @@ using ExprPtr = std::shared_ptr<Expr>;
 struct VarDeclStmt : Stmt, CRTPVisitable<VarDeclStmt> {
   bool        mut;     // mutable or not (the declared variable)
   std::string name;    // the declared variable name
+  sym::ValuePtr binding;
   Type        vartype; // the declared variable type
   std::optional<ExprPtr> rval; // r-value for variable initialization
 
@@ -184,6 +184,7 @@ using VarDeclStmtPtr = std::shared_ptr<VarDeclStmt>;
 struct Expr : virtual Node {
   sym::ValuePtr symbol; // 表达式计算结果存储位置
 
+  enum class Place { NONE, DIRECT, DEREF, SHARED } place = Place::NONE;
   bool res_mut = false; // 表达式计算结果是否可变
   bool used_as_stmt; // used as a statement or not
   bool is_ctlflow = false; // is a control flow expression
@@ -298,14 +299,15 @@ struct Variable : Expr, CRTPVisitable<Variable> {
 };
 using VariablePtr = std::shared_ptr<Variable>;
 
-// Assign Element
-struct AssignElem : Expr, CRTPVisitable<AssignElem> {
-  enum class Kind : std::uint8_t {
-    VARIABLE, // 变量
-    ARRACC,   // 数组访问
-    TUPACC    // 元组访问
-  } kind;
+struct RefExpr : Expr, CRTPVisitable<RefExpr> {
+  enum class Op { BORROW, BORROW_MUT, DEREF } op;
+  ExprPtr operand;
 
+  RefExpr(Op op, ExprPtr operand) : op(op), operand(std::move(operand)) {}
+  void accept(OOPVisitor &visitor) final { visitor.visit(*this); }
+};
+
+struct AssignElem : Expr, CRTPVisitable<AssignElem> {
   ExprPtr base;
 
   AssignElem(ExprPtr expr) : base(std::move(expr)) {}
@@ -417,10 +419,10 @@ using TupElemsPtr = std::shared_ptr<TupElems>;
 
 // Assign Expression
 struct AssignExpr : Expr, CRTPVisitable<AssignExpr> {
-  AssignElemPtr lval;
-  ExprPtr       rval; // expression
+  ExprPtr lval;
+  ExprPtr rval; // expression
 
-  AssignExpr(AssignElemPtr lval, ExprPtr rval)
+  AssignExpr(ExprPtr lval, ExprPtr rval)
     : lval(std::move(lval)), rval(std::move(rval)) {}
   ~AssignExpr() override = default;
   void accept(OOPVisitor& visitor) final;
@@ -521,6 +523,7 @@ using RangeExprPtr = std::shared_ptr<RangeExpr>;
 // for loop expression
 struct ForLoopExpr : LoopExpr {
   bool        mut;
+  sym::ValuePtr binding;
   std::string pattern;
   ExprPtr     iterexpr;
 

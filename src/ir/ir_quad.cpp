@@ -60,6 +60,10 @@ IRQuad::str() const
       return std::format("{} = {}.{}",
         dst.str(), arg1.str(), arg2.str()
       );
+    case IROp::ADDR: case IROp::LOAD:
+      return std::format("{} = {}{}", dst.str(), irop2str(op), arg1.str());
+    case IROp::STORE:
+      return std::format("*{} = {}", dst.str(), arg1.str());
     case IROp::ASSIGN:
       return std::format("{} = {}", dst.str(), arg1.str());
     case IROp::GOTO:

@@ -38,7 +38,7 @@ public:
   void visit(ast::BreakExpr&);
   void visit(ast::ContinueExpr&);
   static void visit(ast::AssignExpr&);
-  static void visit(ast::AssignElem&);
+  void visit(ast::RefExpr&);
   void visit(ast::Variable&);
   void visit(ast::ArrAcc&);
   void visit(ast::TupAcc&);

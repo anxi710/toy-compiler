@@ -31,6 +31,11 @@ enum class ParErrType : std::uint8_t {
   _(CONTINUE_CTX_ERROR, "ContinueContextError", "continue 所处上下文有误") \
   _(UNDECLARED_VAR, "UndeclaredVariable", "变量未声明") \
   _(OUT_OF_BOUNDS_ACCESS, "OutOfBoundsAccess", "访问越界") \
+  _(INVALID_BORROW, "InvalidBorrow", "只能借用有效的存储位置") \
+  _(BORROW_IMMUTABLE, "BorrowImmutable", "无法可变借用不可变的位置") \
+  _(INVALID_DEREF, "InvalidDereference", "无法解引用非引用类型") \
+  _(BORROW_CONFLICT, "BorrowConflict", "与已有借用冲突") \
+  _(DANGLING_REF, "DanglingReference", "引用超出借用对象的作用域") \
   _(ASSIGN_IMMUTABLE, "AssignImmutable", "赋值表达式左值不可变") \
   _(ASSIGN_MISMATCH, "AssignMismatch", "赋值表达式左右值类型不匹配") \
   _(INCOMPARABLE_TYPES, "IncomparableTypes", "左值和右值的类型不可比较") \

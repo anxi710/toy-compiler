@@ -248,10 +248,7 @@ IRBuilder::visit(ast::VarDeclStmt &vdstmt)
 {
   // 只有 let (mut)? <ID> (: Type)? = Expr ; 需要生成四元式
   if (auto rval = vdstmt.rval.value_or(nullptr); rval) {
-    auto var = ctx.lookupVal(vdstmt.name).value_or(nullptr);
-    ASSERT_MSG(var != nullptr, "variable didn't declared!");
-
-    auto quad = QuadFactory::makeAssign(rval->symbol, var);
+    auto quad = QuadFactory::makeAssign(rval->symbol, vdstmt.binding);
     vdstmt.ircode = rval->ircode;
     vdstmt.ircode.push_back(quad);
   }
@@ -324,22 +321,35 @@ IRBuilder::visit(ast::ContinueExpr &cexpr)
 void
 IRBuilder::visit(ast::AssignExpr &aexpr)
 {
-  auto quad = QuadFactory::makeAssign(
-    aexpr.rval->symbol,
-    aexpr.lval->symbol
-  );
-  aexpr.ircode = concatIrcode(
-    aexpr.lval->ircode,
-    aexpr.rval->ircode,
-    std::vector{quad}
-  );
+  auto &lhs = *aexpr.lval;
+  auto &rhs = *aexpr.rval;
+  auto code = lhs.ircode;
+  IRQuadPtr quad;
+  if (!code.empty() && code.back()->op == IROp::LOAD) {
+    // *p = v consumes p directly. The final LOAD is only needed for reads.
+    quad = QuadFactory::makeOperation(IROp::STORE, rhs.symbol, nullptr, code.back()->arg1.value);
+    code.pop_back();
+  } else {
+    quad = QuadFactory::makeAssign(rhs.symbol, lhs.symbol);
+  }
+  aexpr.ircode = concatIrcode(std::move(code), rhs.ircode, std::vector{quad});
 }
 
 void
-IRBuilder::visit(ast::AssignElem &aelem)
+IRBuilder::visit(ast::RefExpr &expr)
 {
-  aelem.ircode = aelem.base->ircode;
-  aelem.symbol = aelem.base->symbol;
+  auto &value = *expr.operand;
+  expr.symbol = ctx.produceTemp(expr.pos, expr.type.type);
+  expr.ircode = value.ircode;
+  auto op = expr.op == ast::RefExpr::Op::DEREF ? IROp::LOAD : IROp::ADDR;
+  auto src = value.symbol;
+  if (op == IROp::ADDR && !expr.ircode.empty() && expr.ircode.back()->op == IROp::LOAD) {
+    // &*p uses the same address, possibly with narrower permissions.
+    src = expr.ircode.back()->arg1.value;
+    expr.ircode.pop_back();
+    op = IROp::ASSIGN;
+  }
+  expr.ircode.push_back(QuadFactory::makeOperation(op, src, nullptr, expr.symbol));
 }
 
 void
@@ -616,17 +626,17 @@ IRBuilder::visit(ast::ElseClause &eclause)
   auto ifscope = opt_ifscope.value();
 
   if (eclause.body->type.type != type::TypeFactory::UNIT_TYPE) {
-    auto opt_ifval = ifscope.val;
-    ASSERT_MSG(opt_ifval.has_value(), "if expression don't have temp value");
-    const auto &ifval = opt_ifval.value();
-
+    // If the first branch returned early, the first value can come from else.
+    if (!ifscope->val) {
+      ifscope->val = ctx.produceTemp(eclause.pos, eclause.body->type.type);
+    }
     eclause.body->ircode.push_back(
-      QuadFactory::makeAssign(eclause.body->symbol, ifval)
+      QuadFactory::makeAssign(eclause.body->symbol, *ifscope->val)
     );
   }
   eclause.body->ircode.push_back(
     QuadFactory::makeGoto(
-      std::format("{}_{}_final", curfuncname, ifscope.name)
+      std::format("{}_{}_final", curfuncname, ifscope->name)
     )
   );
 

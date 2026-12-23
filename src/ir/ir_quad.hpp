@@ -15,6 +15,9 @@
   _(GT,       ">") \
   _(LEQ,      "<=") \
   _(LT,       "<") \
+  _(ADDR,     "&") \
+  _(LOAD,     "*") \
+  _(STORE,    "store") \
   _(ASSIGN,   "=") \
   _(GOTO,     "goto") \
   _(BEQZ,     "beqz") \
@@ -57,6 +60,12 @@ enum class IROp : std::uint8_t {
 
 [[nodiscard]] auto irop2str(const IROp &op) -> std::string;
 
+// ADDR: dst = &arg1. Take the address of the original place, never a copy.
+// LOAD: dst = *arg1. Read the entire target value, including aggregates.
+// STORE: *dst = arg1. Write the entire value. dst is a pointer use, not a def.
+// All three leave arg2 empty. INDEX/DOT on a path to ADDR.arg1 or ASSIGN.dst
+// must preserve the place through base projections, including a base LOAD.
+// INDEX into a for-loop local always copies the element.
 struct IRQuad {
   IROp    op;
   Operand arg1;

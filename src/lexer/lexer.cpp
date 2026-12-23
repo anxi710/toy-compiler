@@ -91,6 +91,7 @@ Lexer::matchThroughDFA(const std::string &view)
     case ':': token = {TokenType::COLON,     ":"}; break;
     case ',': token = {TokenType::COMMA,     ","}; break;
     case '+': token = {TokenType::PLUS,      "+"}; break;
+    case '&': token = {TokenType::AMP,       "&"}; break;
     case '*': token = {TokenType::MUL,       "*"}; break;
     case '/': token = {TokenType::DIV,       "/"}; break;
     case '=':
