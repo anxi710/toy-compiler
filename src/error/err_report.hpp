@@ -1,6 +1,8 @@
 #pragma once
 
 #include <print>
+#include <set>
+#include <string_view>
 #include <vector>
 
 #include "position.hpp"
@@ -8,10 +10,16 @@
 
 namespace err {
 
+struct WarningOptions {
+  bool suppressAll = false;
+  bool asErrors = false;
+  std::set<WarningType> suppressed;
+};
+
 // 错误报告器
 class ErrReporter {
 public:
-  ErrReporter(const std::string &t);
+  ErrReporter(const std::string &t, const WarningOptions &options = {});
   ~ErrReporter() = default;
 
 public:
@@ -32,7 +40,8 @@ public:
   [[nodiscard]] bool hasErrs() const;
 
 private:
-  void displaySrc(const util::Position &pos) const;
+  void displaySrc(util::Position pos, std::string_view details = {}, std::string_view scope = {}) const;
+  [[nodiscard]] size_t errorCount() const;
 
 private:
   struct Warning {
@@ -40,6 +49,7 @@ private:
     std::string msg;
     util::Position pos;
   };
+  WarningOptions options;
   std::vector<Warning> warnings;
   std::vector<std::string> text; // 输入文件原始文本
   std::vector<ErrPtr>      errs; // 错误列表

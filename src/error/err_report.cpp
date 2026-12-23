@@ -21,22 +21,34 @@ static inline constexpr std::string YELLOW = "\033[1;33m";
  * @param pos 指定的位置
  */
 void
-ErrReporter::displaySrc(const util::Position &pos) const
+ErrReporter::displaySrc(util::Position pos, std::string_view details, std::string_view scope) const
 {
-  if (pos.row >= text.size()) { // 文件末尾
-    return;
+  // The lexer advances to the next row even when the file ends without a newline.
+  if (pos.row >= text.size()) {
+    pos = {text.size() - 1, text.back().size()};
   }
 
-  std::ostringstream oss;
-  oss << std::format("{:<3}", pos.row + 1);
+  const auto &source = text[pos.row];
+  std::string line;
+  size_t col = 0;
+  for (size_t i = 0; i < source.size(); ++i) {
+    if (source[i] == '\t') line.append(4 - line.size() % 4, ' ');
+    else line += source[i];
+    if (i < pos.col) col = line.size();
+  }
 
-  std::cerr << BLUE << "   |  " << std::endl
-    << BLUE << oss.str() << "| " << RESET
-    << this->text[pos.row] << std::endl;
-
-  int delta = oss.str().length() + pos.col - 2;
-  std::cerr << BLUE << "   |" << std::string(delta, ' ') << "^" << RESET
-    << std::endl;
+  auto number = std::format("{:<3}", pos.row + 1);
+  std::string gutter(number.size(), ' ');
+  std::print(stderr, "{}  --> {}", BLUE, RESET);
+  if (!scope.empty()) std::print(stderr, "scope: {} ", scope);
+  std::println(stderr, "{}", util::Position{pos.row + 1, col + 1});
+  std::println(stderr, "{}{}|", BLUE, gutter);
+  std::println(stderr, "{}| {}{}", number, RESET, line);
+  std::println(stderr, "{}{}| {}^{}", BLUE, gutter, std::string(col, ' '), RESET);
+  if (!details.empty()) {
+    std::println(stderr, "{}{}|", BLUE, gutter);
+    std::println(stderr, "{}={} Details: {}\n", gutter, RESET, details);
+  }
 }
 
 /*---------------- LexErr ----------------*/
@@ -58,10 +70,6 @@ ErrReporter::displayLexErr(const LexErr &err) const
         << ": " << err.msg << RESET << std::endl;
       break;
   }
-
-  std::cerr << BLUE << " ---> " << RESET
-    << std::format("{}", err.pos + util::Position{1, 1})
-    << std::endl;
 
   displaySrc(err.pos);
 }
@@ -88,17 +96,9 @@ void
 ErrReporter::displayUnexpectedToken(const ParErr &err) const
 {
   std::cerr << BOLD << RED << "Parser Error[UnexpectedToken]" << RESET << BOLD
-    << std::format(": 意料之外的 token '{}'", err.token) << RESET << std::endl;
-
-  std::cerr << BLUE << " ---> " << RESET
-    << std::format("{}", err.pos + util::Position{1, 1})
-    << std::endl;
-
-  displaySrc(err.pos);
-
-  std::cerr << BLUE << "   |" << std::endl;
-  std::cerr << BLUE << "   =" << RESET << std::format(" Details: {}", err.msg)
-    << std::endl << std::endl;
+    << (err.token == "#" ? ": 意料之外的文件末尾" : std::format(": 意料之外的 token '{}'", err.token))
+    << RESET << std::endl;
+  displaySrc(err.pos, err.msg);
 }
 
 /**
@@ -142,18 +142,7 @@ ErrReporter::displaySemErr(const SemErr &err) const
   std::cerr << BOLD << RED << std::format("Semantic Error[{}]", pair.first) << RESET << BOLD
     << ": " << pair.second << RESET << std::endl;
 
-  std::cerr << BLUE << "  --> " << RESET <<
-    std::format(
-      "scope: {} {}",
-      err.scope_name,
-      err.pos + util::Position{1, 1}
-    ) << std::endl;
-
-  displaySrc(err.pos);
-
-  std::cerr << BLUE << "   |" << std::endl;
-  std::cerr << BLUE << "   =" << RESET << std::format(" Details: {}", err.msg)
-    << std::endl << std::endl;
+  displaySrc(err.pos, err.msg, err.scope_name);
 }
 
 /**
@@ -170,14 +159,17 @@ SemErr::display(const ErrReporter &reporter) const
 
 /*---------------- ErrReporter ----------------*/
 
-ErrReporter::ErrReporter(const std::string &t)
+ErrReporter::ErrReporter(const std::string &t, const WarningOptions &options)
+  : options(options)
 {
   std::istringstream iss{t};
 
   std::string line{};
   while (std::getline(iss, line)) {
+    if (line.ends_with('\r')) line.pop_back();
     this->text.push_back(line);
   }
+  if (t.empty() || t.ends_with('\n')) text.emplace_back();
 
   assert(iss.eof());
 }
@@ -230,17 +222,28 @@ ErrReporter::report(SemErrType type, const std::string &msg,
 void
 ErrReporter::warn(WarningType type, const std::string &msg, util::Position pos)
 {
+  if (options.suppressAll || options.suppressed.contains(type)) return;
   warnings.emplace_back(type, msg, pos);
+}
+
+static std::string_view
+warningName(WarningType type)
+{
+  switch (type) {
+    case WarningType::UNREACHABLE_CODE: return "UnreachableCode";
+    case WarningType::UNUSED_VARIABLE: return "UnusedVariable";
+    case WarningType::DIVISION_BY_ZERO: return "DivisionByZero";
+  }
+  UNREACHABLE("unknown warning type");
 }
 
 void
 ErrReporter::displayDiagnostics() const
 {
   for (const auto &warning : warnings) {
-    auto name = warning.type == WarningType::UNREACHABLE_CODE
-      ? "UnreachableCode" : "UnusedVariable";
-    std::println(stderr, "{}Warning[{}]{}: {}", YELLOW, name, RESET, warning.msg);
-    std::println(stderr, "{}  --> {}{}", BLUE, RESET, warning.pos + util::Position{1, 1});
+    std::println(stderr, "{}{}[{}]{}: {}{}", options.asErrors ? RED : YELLOW,
+      options.asErrors ? "Error" : "Warning", warningName(warning.type), RESET, warning.msg,
+      options.asErrors ? " [-Werror]" : "");
     displaySrc(warning.pos);
   }
   if (!hasErrs()) return;
@@ -251,7 +254,14 @@ ErrReporter::displayDiagnostics() const
 
   // 输出错误总数
   std::cerr << RED << "Error" << RESET;
-  std::println(stderr, ": {} errors emitted", errs.size());
+  auto count = errorCount();
+  std::println(stderr, ": {} error{} emitted", count, count == 1 ? "" : "s");
+}
+
+size_t
+ErrReporter::errorCount() const
+{
+  return errs.size() + (options.asErrors ? warnings.size() : 0);
 }
 
 /**
@@ -260,7 +270,7 @@ ErrReporter::displayDiagnostics() const
 bool
 ErrReporter::hasErrs() const
 {
-  return !errs.empty();
+  return errorCount() != 0;
 }
 
 /*---------------- ErrReporter ----------------*/
