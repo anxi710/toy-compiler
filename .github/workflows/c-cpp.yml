@@ -33,3 +33,6 @@ jobs:
 
     - name: Test
       run: make test
+
+    - name: Run RV64 tests when tools are available
+      run: make test-rv64

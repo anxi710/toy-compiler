@@ -1,6 +1,6 @@
 # Toy Compiler
 
-[![Continuous Integration](https://github.com/anxi710/toy_compiler/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/anxi710/toy_compiler/actions/workflows/c-cpp.yml) [![C++ Version](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](https://en.cppreference.com/w/cpp/26.html) ![clang++ 20.1.8](https://img.shields.io/badge/clang++-20.1.8-brightgreen?logo=llvm)
+[![Continuous Integration](https://github.com/anxi710/toy_compiler/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/anxi710/toy_compiler/actions/workflows/c-cpp.yml) [![C++ Version](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](https://en.cppreference.com/w/cpp/26.html) ![clang++ 23.1.8](https://img.shields.io/badge/clang++-23.1.8-brightgreen?logo=llvm)
 
 > This is a rust-like compiler implemented in c++.
 >
@@ -12,9 +12,11 @@
 
 本项目使用现代 `C++` 实现了一个从类 `Rust` 语言到 `RV64IM` 汇编的编译器。按照编译的执行逻辑，将整个编译器分为了 *preprocess*, *lexer*, *parser*, *semantic check*, *IR builder* 和 *code generate* 六个模块。除此之外，为支持各模块内部的功能实现，还设计了 *AST*, *symbol table*, *type system*, *compiler driver* 和 *error reporter* 五个模块。
 
-使用 `--ir` 输出四元式中间代码，使用 `--asm` 输出 `RV64IM` 汇编。两个选项可以同时使用。
+使用 `--ir` 输出四元式中间代码，使用 `--asm` 输出 `RV64IM` 汇编。两个选项可以同时使用。默认不优化（`-O0`）。`-O`、`-O1` 和 `--opt` 等价，在输出 IR 或生成汇编前执行常量折叠、传播和死代码消除等优化。
 
-前后端均支持函数、控制流、`i32`、`bool`、数组和元组（8.1 至 9.2），尚未实现《Rust 版课程设计》中的 6.2 借用与引用。其中标量函数调用遵循基本 `RV64` Linux ABI；聚合类型参数按地址传入并在被调用方栈帧拷贝，聚合返回值目前通过调用方在 `t3` 提供的缓冲区返回（属编译器内部约定）。
+前后端支持函数、控制流、`i32`、`bool`、数组和元组。布尔值之间支持 `==` 和 `!=`。遍历数组时，`for` 循环变量的类型与元素类型一致，也可以是数组、元组或引用。6.2 借用与引用支持 `&`、`&mut` 和 `*`，按词法作用域检查借用冲突和悬垂引用，使用 `ADDR`、`LOAD` 和 `STORE` 四元式表示取址、读取和写入。
+
+后端根据控制流图（CFG）和活跃变量分析结果，使用线性扫描算法分配寄存器。前 8 个参数槽使用 `a0` 至 `a7`，其余参数通过栈传递。数组和元组参数按地址传入，被调用方复制到自己的栈帧。返回数组或元组时，调用方将结果缓冲区的地址作为隐藏参数（`sret`）放入 `a0`，显式参数从 `a1` 开始。即使是 `(i32,)` 和 `[i32; 2]` 也使用这一约定，与标准 LP64 C 的小聚合寄存器返回方式不同。C 包装函数须显式传入结果指针作为首个参数。
 
 ## 构建与测试
 
@@ -22,11 +24,20 @@
 
 ```sh
 make all
-./build/toy_compiler --ir --asm -i test/7-2.rs
+./build/toy_compiler --ir --asm -O -i test/6-2.rs
 make test
+make test-rv64
 ```
 
-`make test` 使用 Python 3 运行 `scripts/run_tests.py`，检查输出文件、退出码和错误诊断。测试不执行生成的汇编，无需 RISC-V 工具链或 QEMU。
+`make test` 使用 Python 3 检查退出码、错误诊断、IR 和汇编输出，并比较优化选项的结果。它不执行汇编，无需 RISC-V 工具链。
+
+`make test-rv64` 分别执行默认和 `-O` 生成的代码，检查返回值、聚合缓冲区和寄存器保存情况。汇编优先使用 `llvm-mc`，也可通过 `ctypes` 调用 `libLLVM`。链接优先使用 `ld.lld`，也可使用 `rust-lld`。默认运行所有可用的模拟器（Python 包 `unicorn` 和 `qemu-riscv64`），其中 Unicorn 还检查数组越界的 `ebreak` 陷阱。
+
+缺少汇编器、链接器或所需模拟器时，脚本提示并跳过测试。可用 `--backend auto|unicorn|qemu|both` 选择模拟器。若要求两者都运行且缺少工具时返回失败，执行：
+
+```sh
+python3 scripts/run_rv64_tests.py --backend both --require-runtime
+```
 
 ---
 
@@ -61,7 +72,7 @@ auto extractIrcodeAndConcat(const ASTNodeRange &nodes) -> std::vector<IRQuadPtr>
 
 ---
 
-为何说生成的代码符合基本的 `RISC-V Linux ABI` 规范：
+从 C 调用返回标量的函数：
 
 ```c
 extern int main0();
@@ -97,7 +108,8 @@ main()
 │   ├── main.c   # 调用生成的汇编中的函数，并打印返回值
 │   └── Makefile # ELF 构建和 QEMU 启动脚本
 ├── scripts
-│   └── run_tests.py # 回归测试脚本
+│   ├── run_tests.py # 编译器回归测试
+│   └── run_rv64_tests.py # RV64 运行测试
 ├── src
 │   ├── ast      # AST 结点和 visitor 声明
 │   ├── codegen  # 代码生成

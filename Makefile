@@ -55,12 +55,15 @@ $(BUILD_DIR)/ast/accept.o: $(SRC_DIR)/ast/accept.cpp
 $(SRC_DIR)/ast/accept.cpp: $(SRC_DIR)/generate_accept.pl
 	perl $< > $@
 
-.PHONY: all test verbose bear clean clean-all
+.PHONY: all test test-rv64 verbose bear clean clean-all
 
 all: $(BUILD_DIR)/$(TARGET_EXEC)
 
 test: all
 	python3 scripts/run_tests.py
+
+test-rv64: all
+	python3 scripts/run_rv64_tests.py
 
 verbose:
 	@VERBOSE=1 $(MAKE) all

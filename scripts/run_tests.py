@@ -8,10 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER = ROOT / "build/toy_compiler"
 
-# pass-ir by default. Cases 1-5 cover functions, variables, operators and control
-# flow. Cases 7-9 cover expression values, arrays and tuples. all_in_one combines
-# scalar operations and calls. redefine uses permitted variable shadowing.
-# expect-err requires a specific diagnostic, exit 1 and no generated files.
+# Only these fixtures must fail with a specific diagnostic and no output files.
 ERRORS = {
     "6-1.rs": "MissingReturnValue",     # main declares i32 but returns nothing
     "break.rs": "BreakContextError",    # break outside a loop
@@ -22,11 +19,6 @@ ERRORS = {
     "return.rs": "MissingElse",         # return uses an if without an else
     "uninitialized.rs": "UninitializedVariable",  # reads b before assignment
 }
-# xfail-unsupported requires the lexer to reject '&' in a reference.
-UNSUPPORTED = {"6-2.rs": "UnknownToken"}
-
-# All supported fixtures now test both IR and assembly output generation.
-IR_ONLY = set()
 
 SYNTAX_ERRORS = {
     "missing-brace": "fn f() {",
@@ -55,60 +47,105 @@ FRONTEND_CASES = {
     "bool-explicit-return": ("fn f() -> i32 { return true }", "FuncReturnMismatch"),
     "bool-return": ("fn f() -> bool { 1 }", "FuncReturnMismatch"),
     "bool-type-mismatch": ("fn f() { let x: i32 = false; }", "TypeMismatch"),
+    "bool-equality": ("fn f() { let a: bool = true == false; let b: bool = true != false; }", None),
+    "bool-order": ("fn f() { true < false; }", "IncomparableTypes"),
+    "bool-mixed": ("fn f() { true == 1; }", "IncomparableTypes"),
+    "ref-return": ("fn id(x: &i32) -> &i32 { x } fn f(x: i32) -> i32 { *id(&x) }", None),
+    "nested-ref": ("fn f(x: i32) -> i32 { let r = &x; let p: &&i32 = &r; **p }", None),
+    "mutable-ref": ("fn f(mut x: i32) { let r = &mut x; *r = *r + 1; }", None),
+    "ref-fields": ("fn f(r: &mut (i32, i32), a: &mut [i32; 2], i: i32) { "
+                   "(*r).0 = 1; (*a)[i] = (*r).0; }", None),
+    "borrow-literal": ("fn f() { let r = &1; }", "InvalidBorrow"),
+    "borrow-immutable": ("fn f(x: i32) { let r = &mut x; }", "BorrowImmutable"),
+    "invalid-deref": ("fn f(x: i32) { *x; }", "InvalidDereference"),
+    "borrow-conflict": ("fn f(mut x: i32) { let r = &x; let s = &mut x; }", "BorrowConflict"),
+    "dangling": ("fn f() -> &i32 { let x = 1; &x }", "DanglingReference"),
+    "for-bool": ("fn f(a: [bool; 3]) { for b in a { let x: bool = b; } }", None),
+    "for-array": ("fn f(a: [[i32; 2]; 3]) { for row in a { row[1]; } }", None),
+    "for-tuple": ("fn f(a: [(i32, i32); 2]) { for t in a { t.0; } }", None),
+    "for-ref": ("fn f(a: [&i32; 2]) { for r in a { *r; } }", None),
 }
 
 
-def run(source, mode, error):
+def run(source, mode, error, opt="", expected=None):
+    flags = [mode] + ([opt] if opt else [])
+    name = " ".join([source.name, *flags])
     with tempfile.TemporaryDirectory() as tmp:
         try:
             result = subprocess.run(
-                [COMPILER, mode, "-i", source], cwd=tmp, timeout=5,
+                [COMPILER, *flags, "-i", source], cwd=tmp, timeout=5,
                 capture_output=True, text=True,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            print(f"FAIL {source.name} {mode} {exc}")
-            return "FAIL"
+            print(f"FAIL {name} {exc}")
+            return "FAIL", None
 
+        data = None
         outputs = list(Path(tmp).iterdir()) if error else list(Path(tmp).glob("output.*"))
         if error:
-            ok = (result.returncode == 1 and not outputs
-                  and f"Error[{error}]" in result.stderr)
+            ok = result.returncode == 1 and not outputs and error in result.stderr
         else:
             output = Path(tmp) / ("output.ir" if mode == "--ir" else "output.s")
             ok = result.returncode == 0 and outputs == [output] and output.stat().st_size > 0
 
+            if ok:
+                data = output.read_bytes()
+                if expected is not None and expected != data:
+                    print(f"FAIL {name} output differs from equivalent option")
+                    return "FAIL", None
+
         if not ok:
-            print(f"FAIL {source.name} {mode} expected {error or 'output'}, "
+            print(f"FAIL {name} expected {error or 'output'}, "
                   f"got exit {result.returncode}, files {[p.name for p in outputs]}")
             print(result.stdout + result.stderr)
-            return "FAIL"
+            return "FAIL", None
 
-        status = "XFAIL" if source.name in UNSUPPORTED else "PASS"
-        print(f"{status} {source.name} {mode} {error or ''}".rstrip())
-        return status
+        print(f"PASS {name} {error or ''}".rstrip())
+        return "PASS", data
 
 
 def main():
     if not COMPILER.is_file():
         raise SystemExit("Run make all to build the compiler first.")
     counts = Counter()
+
+    def test(source, mode, error=None, opt="", expected=None):
+        if error and opt != "-O2":
+            error = f"Error[{error}]"
+        status, data = run(source, mode, error, opt, expected)
+        counts[status] += 1
+        return data
+
     for source in sorted((ROOT / "test").glob("*.rs")):
-        error = ERRORS.get(source.name) or UNSUPPORTED.get(source.name)
-        counts[run(source, "--ir", error)] += 1
-        if source.name not in IR_ONLY and source.name not in UNSUPPORTED:
-            counts[run(source, "--asm", error)] += 1
+        error = ERRORS.get(source.name)
+        for mode in ("--ir", "--asm"):
+            default = test(source, mode, error)
+            if error:
+                continue
+            optimized = test(source, mode, opt="-O")
+            if source.name in ("all_in_one.rs", "6-2.rs"):
+                test(source, mode, opt="-O0", expected=default)
+                for opt in ("-O1", "--opt"):
+                    test(source, mode, opt=opt, expected=optimized)
+                if mode == "--ir" and default and optimized:
+                    before, after = len(default.splitlines()), len(optimized.splitlines())
+                    status = "PASS" if after < before else "FAIL"
+                    print(f"{status} {source.name} -O quads {before} -> {after}")
+                    counts[status] += 1
+
+    test(ROOT / "test/all_in_one.rs", "--ir", "Expected -O, -O0 or -O1", "-O2")
 
     with tempfile.TemporaryDirectory() as tmp:
         for name, code in SYNTAX_ERRORS.items():
             source = Path(tmp) / f"{name}.rs"
             source.write_text(code)
-            counts[run(source, "--asm", "UnexpectedToken")] += 1
+            test(source, "--asm", "UnexpectedToken")
 
         for name, (code, error) in FRONTEND_CASES.items():
             source = Path(tmp) / f"{name}.rs"
             source.write_text(code)
             for mode in ("--ir", "--asm"):
-                counts[run(source, mode, error)] += 1
+                test(source, mode, error)
 
     print(f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['XFAIL']} xfailed")
     return int(counts["FAIL"] != 0)
