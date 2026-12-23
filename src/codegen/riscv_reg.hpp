@@ -23,41 +23,20 @@ enum class Register : std::uint8_t {
 
 constexpr unsigned char REG_SIZE = 8; // 8 byte = 64 bit
 
-constexpr unsigned char CALLER_SAVED_REG_CNT = 15;
-constexpr unsigned char CALLEE_SAVED_REG_CNT = 12;
-
-constexpr unsigned char AVAILABLE_REG_CNT =
-  CALLER_SAVED_REG_CNT + CALLEE_SAVED_REG_CNT;
-
 // t6 is reserved for literals and stack addresses outside the I-type range.
 constexpr bool fitsImm(std::int64_t value) {
   return -2048 <= value && value <= 2047;
-}
-
-inline int toIndex(Register r) {
-  return static_cast<int>(r);
 }
 
 inline Register toReg(int idx) {
   return static_cast<Register>(idx);
 }
 
-inline bool isCaller(Register reg) {
-  return toIndex(reg) < CALLER_SAVED_REG_CNT;
-}
-
 inline bool isCallee(Register reg) {
-  return toIndex(reg) >= CALLER_SAVED_REG_CNT;
+  return reg >= Register::S0;
 }
 
-constexpr std::array<Register, CALLER_SAVED_REG_CNT> CALLER_SAVED_REGS = {
-  Register::A0, Register::A1, Register::A2, Register::A3,
-  Register::A4, Register::A5, Register::A6, Register::A7,
-  Register::T0, Register::T1, Register::T2, Register::T3,
-  Register::T4, Register::T5, Register::T6
-};
-
-constexpr std::array<Register, CALLEE_SAVED_REG_CNT> CALLEE_SAVED_REGS = {
+constexpr std::array CALLEE_SAVED_REGS = {
   Register::S0, Register::S1, Register::S2,  Register::S3,
   Register::S4, Register::S5, Register::S6,  Register::S7,
   Register::S8, Register::S9, Register::S10, Register::S11

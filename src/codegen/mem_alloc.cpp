@@ -1,11 +1,12 @@
+#include <algorithm>
 #include <climits>
 #include <print>
 #include <ranges>
 #include <stdexcept>
+#include <unordered_set>
 
 #include "mem_alloc.hpp"
 #include "type.hpp"
-#include "stack_alloc.hpp"
 
 namespace cg {
 
@@ -44,73 +45,101 @@ getConstantVal(const sym::ValuePtr &val)
   return std::visit([](auto value) { return static_cast<int>(value); }, constant.val);
 }
 
-Register
-MemAllocator::read(const sym::ValuePtr &val, std::optional<Register> avoid)
+void
+MemAllocator::plan(const std::vector<ir::IRQuadPtr> &code, const sym::Function &func)
 {
-  auto &symbol = symtab.at(val);
-  if (!symbol.reg) {
-    CHECK(symbol.stackloc >= 0, "missing spill slot");
-    Register reg = regalloc.alloc(symbol, avoid);
-    stackalloc.access(out, "lw", reg, symbol.stackloc);
+  symtab.clear();
+  size_t maxArgs = 0;
+  // Only access temporaries on the path to an assignment hold addresses.
+  // Other ASSIGN targets (e.g. if results) and for-loop elements hold values.
+  std::unordered_set<sym::ValuePtr> lvalues;
+  for (const auto &quad : code | std::views::reverse) {
+    const auto &dst = quad->dst.value;
+    if (quad->op == ir::IROp::CALL) {
+      maxArgs = std::max(maxArgs, quad->elems.size() + (dst && isAggregate(dst->type)));
+    }
+    if (!dst || dst->kind != sym::Value::Kind::TEMP) {
+      continue;
+    }
+    if (quad->op == ir::IROp::ASSIGN) {
+      lvalues.insert(dst);
+    } else if ((quad->op == ir::IROp::INDEX || quad->op == ir::IROp::DOT)
+               && lvalues.contains(dst)) {
+      symtab[dst].indirect = true;
+      lvalues.insert(quad->arg1.value);
+    }
   }
-  return *symbol.reg;
+  stackalloc.reset(maxArgs);
+  resultSlot = isAggregate(func.type) ? stackalloc.alloc(REG_SIZE, REG_SIZE) : -1;
+  allocateRegisters(code, func, symtab, stackalloc);
 }
 
 Register
-MemAllocator::write(const sym::ValuePtr &val)
+MemAllocator::read(const sym::ValuePtr &val, Register scratch)
 {
-  CHECK(!val->isConst(), "cannot assign to a constant");
-  auto &symbol = symtab[val];
-  symbol.dirty = true;
-  return symbol.reg ? *symbol.reg : regalloc.alloc(symbol);
+  if (val->isConst()) {
+    std::println(out, "  li {}, {}", scratch, getConstantVal(val));
+  } else {
+    const auto &symbol = symtab.at(val);
+    if (symbol.reg) {
+      return *symbol.reg;
+    }
+    CHECK(!symbol.indirect && !isAggregate(val->type), "expected a scalar source");
+    stackalloc.access(out, "lw", scratch, symbol.stackloc);
+  }
+  return scratch;
+}
+
+Register
+MemAllocator::destination(const sym::ValuePtr &val) const
+{
+  return symtab.at(val).reg.value_or(Register::T2);
+}
+
+void
+MemAllocator::write(const sym::ValuePtr &val, Register src)
+{
+  const auto &symbol = symtab.at(val);
+  CHECK(!symbol.indirect && !isAggregate(val->type), "expected a scalar destination");
+  if (!symbol.reg) {
+    stackalloc.access(out, "sw", src, symbol.stackloc);
+  } else if (*symbol.reg != src) {
+    std::println(out, "  mv {}, {}", *symbol.reg, src);
+  }
 }
 
 void
 MemAllocator::moveTo(Register dst, const sym::ValuePtr &val)
 {
-  if (val->isConst()) {
-    std::println(out, "  li {}, {}", dst, getConstantVal(val));
-    return;
-  }
-
-  const auto &symbol = symtab.at(val);
-  if (!symbol.reg) {
-    CHECK(symbol.stackloc >= 0, "missing spill slot");
-    stackalloc.access(out, "lw", dst, symbol.stackloc);
-  } else if (*symbol.reg != dst) {
-    std::println(out, "  mv {}, {}", dst, *symbol.reg);
+  if (auto src = read(val, dst); src != dst) {
+    std::println(out, "  mv {}, {}", dst, src);
   }
 }
 
 bool
 MemAllocator::indirect(const sym::ValuePtr &value) const
 {
-  auto it = symtab.find(value);
-  return it != symtab.end() && it->second.indirect;
+  return symtab.at(value).indirect;
 }
 
 void
 MemAllocator::saveAddress(const sym::ValuePtr &value, Register src)
 {
-  auto &symbol = symtab[value];
-  symbol.indirect = true;
-  symbol.stackloc = stackalloc.alloc(REG_SIZE, REG_SIZE);
+  const auto &symbol = symtab.at(value);
+  CHECK(symbol.indirect, "expected an address slot");
   stackalloc.access(out, "sd", src, symbol.stackloc);
 }
 
 void
 MemAllocator::address(Register dst, const sym::ValuePtr &value, int offset)
 {
-  regalloc.spill(dst);
-  auto &symbol = symtab[value];
+  const auto &symbol = symtab.at(value);
   if (symbol.indirect) {
     CHECK(offset == 0, "unexpected offset on an element address");
     stackalloc.access(out, "ld", dst, symbol.stackloc);
     return;
   }
-  if (symbol.stackloc < 0) {
-    symbol.stackloc = stackalloc.alloc(layoutSize(value->type));
-  }
+  CHECK(isAggregate(value->type), "expected an aggregate");
   offset += symbol.stackloc;
   if (fitsImm(offset)) {
     std::println(out, "  addi {}, sp, {}", dst, offset);
@@ -132,7 +161,6 @@ MemAllocator::copy(int bytes)
     }
     return;
   }
-  regalloc.spill(Register::T2);
   std::println(out, "  li t2, {}", bytes);
   std::println(out, "2:");
   std::println(out, "  lw t6, 0(t1)");
@@ -151,61 +179,75 @@ MemAllocator::store(const sym::ValuePtr &dst, const sym::ValuePtr &src, int offs
     address(Register::T1, src);
     copy(layoutSize(src->type));
   } else {
-    moveTo(Register::T6, src);
-    std::println(out, "  sw t6, 0(t0)");
+    auto reg = read(src, Register::T1);
+    std::println(out, "  sw {}, 0(t0)", reg);
   }
 }
 
-// Private ABI: a0..a7 carry scalar values or addresses of aggregate inputs.
-// Copy inputs here so mutations stay local. t3 passes the caller's result
-// buffer separately to preserve all eight argument registers.
+// Use the RV64 LP64 indirect return convention for *every* array and tuple,
+// even small ones that C normally returns in registers. C wrappers must pass
+// an explicit output pointer in a0 for those returns. User arguments follow
+// in a1..a7, then on the stack. Copy aggregate inputs from their pointers
+// on entry so mutations stay local.
 void
 MemAllocator::allocArgv(const sym::Function &func)
 {
-  CHECK(func.argv.size() <= 8, "argument > 8");
+  size_t slot = 0;
   if (isAggregate(func.type)) {
-    resultSlot = stackalloc.alloc(REG_SIZE, REG_SIZE);
-    stackalloc.access(out, "sd", Register::T3, resultSlot);
+    stackalloc.access(out, "sd", Register::A0, resultSlot);
+    ++slot;
   }
-  for (const auto &[idx, arg] : std::views::enumerate(func.argv)) {
+  for (const auto &arg : func.argv) {
     if (arg->type->kind == type::TypeKind::UNIT) {
       continue;
     }
-    auto src = toReg(idx);
+    auto src = slot < 8 ? toReg(slot) : Register::T1;
+    if (slot >= 8) {
+      stackalloc.loadArg(out, src, slot);
+    }
     if (isAggregate(arg->type)) {
       address(Register::T0, arg);
-      std::println(out, "  mv t1, {}", src);
+      if (src != Register::T1) {
+        std::println(out, "  mv t1, {}", src);
+      }
       copy(layoutSize(arg->type));
-    } else if (auto dst = write(arg); dst != src) {
-      std::println(out, "  mv {}, {}", dst, src);
+    } else {
+      write(arg, src);
     }
+    ++slot;
   }
 }
 
 void
-MemAllocator::prepareParam(const std::vector<sym::ValuePtr> &params, const sym::ValuePtr &result)
+MemAllocator::prepareParam(const std::vector<ir::Operand> &params, const sym::ValuePtr &result)
 {
-  CHECK(params.size() <= 8, "parameter > 8");
-  regalloc.spillCaller();
-  for (const auto &[idx, param] : std::views::enumerate(params)) {
+  size_t slot = 0;
+  if (result && isAggregate(result->type)) {
+    address(Register::A0, result);
+    ++slot;
+  }
+  for (const auto &[param] : params) {
     if (!param || param->type->kind == type::TypeKind::UNIT) {
       continue;
     }
+    auto dst = slot < 8 ? toReg(slot) : Register::T0;
     if (isAggregate(param->type)) {
-      address(toReg(idx), param);
+      address(dst, param);
     } else {
-      moveTo(toReg(idx), param);
+      moveTo(dst, param);
     }
-  }
-  if (result && isAggregate(result->type)) {
-    address(Register::T3, result);
+    if (slot >= 8) {
+      stackalloc.access(out, "sd", dst, (slot - 8) * REG_SIZE);
+    }
+    ++slot;
   }
 }
 
 void
 MemAllocator::returnAggregate(const sym::ValuePtr &value)
 {
-  stackalloc.access(out, "ld", Register::T0, resultSlot);
+  stackalloc.access(out, "ld", Register::A0, resultSlot);
+  std::println(out, "  mv t0, a0");
   address(Register::T1, value);
   copy(layoutSize(value->type));
 }

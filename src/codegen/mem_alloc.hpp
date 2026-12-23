@@ -1,10 +1,9 @@
 #pragma once
 
-#include <unordered_map>
 #include <vector>
 
 #include "reg_alloc.hpp"
-#include "symbol.hpp"
+#include "stack_alloc.hpp"
 
 namespace cg {
 
@@ -14,16 +13,17 @@ int getConstantVal(const sym::ValuePtr &val);
 
 class MemAllocator {
 public:
-  MemAllocator(std::ostream &out, RegAllocator &regalloc, StackAllocator &stackalloc)
-    : out(out), regalloc(regalloc), stackalloc(stackalloc) {}
+  MemAllocator(std::ostream &out, StackAllocator &stackalloc)
+    : out(out), stackalloc(stackalloc) {}
 
-  void reset() { symtab.clear(); }
+  void plan(const std::vector<ir::IRQuadPtr> &code, const sym::Function &func);
 
-  Register read(const sym::ValuePtr &val, std::optional<Register> avoid = {});
-  Register write(const sym::ValuePtr &val);
+  Register read(const sym::ValuePtr &val, Register scratch);
+  Register destination(const sym::ValuePtr &val) const;
+  void write(const sym::ValuePtr &val, Register src);
   void moveTo(Register dst, const sym::ValuePtr &val);
   void allocArgv(const sym::Function &func);
-  void prepareParam(const std::vector<sym::ValuePtr> &params, const sym::ValuePtr &result);
+  void prepareParam(const std::vector<ir::Operand> &params, const sym::ValuePtr &result);
   void returnAggregate(const sym::ValuePtr &value);
 
   void address(Register dst, const sym::ValuePtr &value, int offset = 0);
@@ -34,9 +34,8 @@ public:
 
 private:
   std::ostream &out;
-  RegAllocator &regalloc;
   StackAllocator &stackalloc;
-  std::unordered_map<sym::ValuePtr, Symbol> symtab;
+  Locations symtab;
   int resultSlot = -1;
 };
 
