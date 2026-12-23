@@ -75,6 +75,23 @@ layoutSize(const type::TypePtr &type)
   return type->kind == type::TypeKind::UNIT ? 0 : layoutAlign(type);
 }
 
+bool
+byReference(const type::TypePtr &type)
+{
+  return isAggregate(type) && layoutSize(type) > 2 * REG_SIZE;
+}
+
+// Every supported type has alignment <= XLEN. A pair can straddle a7 and sp.
+int
+argumentSlots(const sym::ValuePtr &value)
+{
+  if (!value) {
+    return 0;
+  }
+  int bytes = layoutSize(value->type);
+  return bytes > 2 * REG_SIZE ? 1 : (bytes + REG_SIZE - 1) / REG_SIZE;
+}
+
 int
 getConstantVal(const sym::ValuePtr &val)
 {
@@ -94,7 +111,11 @@ MemAllocator::plan(const std::vector<ir::IRQuadPtr> &code, const sym::Function &
   for (const auto &quad : code | std::views::reverse) {
     const auto &dst = quad->dst.value;
     if (quad->op == ir::IROp::CALL) {
-      maxArgs = std::max(maxArgs, quad->elems.size() + (dst && isAggregate(dst->type)));
+      size_t slots = dst && byReference(dst->type);
+      for (const auto &[arg] : quad->elems) {
+        slots += argumentSlots(arg);
+      }
+      maxArgs = std::max(maxArgs, slots);
     }
     if (quad->op == ir::IROp::ADDR) {
       symtab[quad->arg1.value].addressTaken = true;
@@ -115,7 +136,7 @@ MemAllocator::plan(const std::vector<ir::IRQuadPtr> &code, const sym::Function &
     }
   }
   stackalloc.reset(maxArgs);
-  resultSlot = isAggregate(func.type) ? stackalloc.alloc(REG_SIZE, REG_SIZE) : -1;
+  resultSlot = byReference(func.type) ? stackalloc.alloc(REG_SIZE, REG_SIZE) : -1;
   allocateRegisters(code, func, symtab, stackalloc);
 }
 
@@ -168,16 +189,32 @@ MemAllocator::indirect(const sym::ValuePtr &value) const
 }
 
 void
-MemAllocator::load(const sym::ValuePtr &dst)
+MemAllocator::load(const sym::ValuePtr &dst, Register base)
 {
   if (indirect(dst)) {
-    stackalloc.access(out, "sd", Register::T1, symtab.at(dst).stackloc);
+    stackalloc.access(out, "sd", base, symtab.at(dst).stackloc);
   } else if (isAggregate(dst->type)) {
+    if (base != Register::T1) {
+      std::println(out, "  mv t1, {}", base);
+    }
     address(Register::T0, dst);
     copy(dst->type);
   } else if (dst->type->kind != type::TypeKind::UNIT) {
     auto reg = destination(dst);
-    std::println(out, "  {} {}, 0(t1)", isRef(dst->type) ? "ld" : "lw", reg);
+    std::println(out, "  {} {}, 0({})", isRef(dst->type) ? "ld" : "lw", reg, base);
+    write(dst, reg);
+  }
+}
+
+void
+MemAllocator::loadLocal(const sym::ValuePtr &dst, const sym::ValuePtr &base, int offset)
+{
+  if (indirect(dst) || isAggregate(dst->type)) {
+    address(Register::T1, base, offset);
+    load(dst);
+  } else if (dst->type->kind != type::TypeKind::UNIT) {
+    auto reg = destination(dst);
+    stackalloc.access(out, isRef(dst->type) ? "ld" : "lw", reg, symtab.at(base).stackloc + offset);
     write(dst, reg);
   }
 }
@@ -230,88 +267,178 @@ MemAllocator::copy(const type::TypePtr &type)
 void
 MemAllocator::store(const sym::ValuePtr &dst, const sym::ValuePtr &src, int offset)
 {
+  if (!indirect(dst)) {
+    int target = symtab.at(dst).stackloc + offset;
+    if (!isAggregate(src->type)) {
+      auto reg = read(src, Register::T1);
+      stackalloc.access(out, isRef(src->type) ? "sd" : "sw", reg, target);
+      return;
+    }
+    int bytes = layoutSize(src->type);
+    if (bytes <= 2 * REG_SIZE && !indirect(src)) {
+      int source = symtab.at(src).stackloc;
+      int width = layoutAlign(src->type);
+      for (int i = 0; i < bytes; i += width) {
+        stackalloc.access(out, width == REG_SIZE ? "ld" : "lw", Register::T2, source + i);
+        stackalloc.access(out, width == REG_SIZE ? "sd" : "sw", Register::T2, target + i);
+      }
+      return;
+    }
+  }
   address(Register::T0, dst, offset);
   storeThrough(src);
 }
 
 void
-MemAllocator::storeThrough(const sym::ValuePtr &src)
+MemAllocator::storeThrough(const sym::ValuePtr &src, Register base)
 {
   if (isAggregate(src->type)) {
+    if (base != Register::T0) {
+      std::println(out, "  mv t0, {}", base);
+    }
     address(Register::T1, src);
     copy(src->type);
   } else {
     auto reg = read(src, Register::T1);
-    std::println(out, "  {} {}, 0(t0)", isRef(src->type) ? "sd" : "sw", reg);
+    std::println(out, "  {} {}, 0({})", isRef(src->type) ? "sd" : "sw", reg, base);
   }
 }
 
-// Use the RV64 LP64 indirect return convention for *every* array and tuple,
-// even small ones that C normally returns in registers. C wrappers must pass
-// an explicit output pointer in a0 for those returns. User arguments follow
-// in a1..a7, then on the stack. Copy aggregate inputs from their pointers
-// on entry so mutations stay local.
+// Use a word for a four-byte tail so we never access the next object.
+void
+MemAllocator::aggregateSlot(const sym::ValuePtr &value, int part, Register reg, bool store)
+{
+  const auto &home = symtab.at(value);
+  CHECK(!home.indirect && home.stackloc >= 0, "expected an aggregate value");
+  int offset = part * REG_SIZE;
+  bool full = layoutSize(value->type) - offset >= REG_SIZE;
+  auto op = store ? (full ? "sd" : "sw") : (full ? "ld" : "lw");
+  stackalloc.access(out, op, reg, home.stackloc + offset);
+}
+
 void
 MemAllocator::allocArgv(const sym::Function &func)
 {
   size_t slot = 0;
-  if (isAggregate(func.type)) {
+  if (resultSlot >= 0) {
     stackalloc.access(out, "sd", Register::A0, resultSlot);
     ++slot;
   }
   for (const auto &arg : func.argv) {
-    if (arg->type->kind == type::TypeKind::UNIT) {
-      continue;
-    }
-    auto src = slot < 8 ? toReg(slot) : Register::T1;
-    if (slot >= 8) {
-      stackalloc.loadArg(out, src, slot);
-    }
-    if (isAggregate(arg->type)) {
-      address(Register::T0, arg);
-      if (src != Register::T1) {
-        std::println(out, "  mv t1, {}", src);
+    int count = argumentSlots(arg);
+    for (int part = 0; part < count; ++part, ++slot) {
+      auto home = symtab.at(arg).reg;
+      auto src = slot < ARG_REGS ? toReg(slot) : home.value_or(Register::T1);
+      if (slot >= ARG_REGS) {
+        stackalloc.loadArg(out, src, slot);
+      } else {
+        // Formals are allocated in ABI order, before any other definitions.
+        CHECK(!home || *home == src || isCallee(*home), "incoming argument register conflict");
       }
-      copy(arg->type);
-    } else {
-      write(arg, src);
+      if (byReference(arg->type)) {
+        address(Register::T0, arg);
+        if (src != Register::T1) {
+          std::println(out, "  mv t1, {}", src);
+        }
+        copy(arg->type);
+      } else if (isAggregate(arg->type)) {
+        aggregateSlot(arg, part, src, true);
+      } else {
+        write(arg, src);
+      }
     }
-    ++slot;
   }
 }
 
 void
 MemAllocator::prepareParam(const std::vector<ir::Operand> &params, const sym::ValuePtr &result)
 {
-  size_t slot = 0;
-  if (result && isAggregate(result->type)) {
-    address(Register::A0, result);
-    ++slot;
-  }
-  for (const auto &[param] : params) {
-    if (!param || param->type->kind == type::TypeKind::UNIT) {
-      continue;
-    }
-    auto dst = slot < 8 ? toReg(slot) : Register::T0;
-    if (isAggregate(param->type)) {
-      address(dst, param);
+  struct Argument {
+    Register dst;
+    sym::ValuePtr value;
+    int part;
+    std::optional<Register> src;
+  };
+  auto emit = [&](const Argument &arg) {
+    if (arg.src) {
+      std::println(out, "  mv {}, {}", arg.dst, *arg.src);
+    } else if (byReference(arg.value->type)) {
+      address(arg.dst, arg.value);
+    } else if (isAggregate(arg.value->type)) {
+      aggregateSlot(arg.value, arg.part, arg.dst, false);
     } else {
-      moveTo(dst, param);
+      moveTo(arg.dst, arg.value);
     }
-    if (slot >= 8) {
-      stackalloc.access(out, "sd", dst, (slot - 8) * REG_SIZE);
+  };
+
+  // Finish stack arguments before clobbering any of their register sources.
+  std::vector<Argument> pending;
+  bool sret = result && byReference(result->type);
+  size_t slot = sret;
+  for (const auto &[param] : params) {
+    int count = argumentSlots(param);
+    for (int part = 0; part < count; ++part, ++slot) {
+      auto src = param->isConst() ? std::nullopt : symtab.at(param).reg;
+      Argument arg{slot < ARG_REGS ? toReg(slot) : Register::T0, param, part, src};
+      if (slot >= ARG_REGS) {
+        if (!src) {
+          emit(arg);
+        }
+        stackalloc.access(out, "sd", src.value_or(arg.dst), (slot - ARG_REGS) * REG_SIZE);
+      } else if (src != arg.dst) {
+        pending.push_back(arg);
+      }
     }
-    ++slot;
+  }
+
+  // A destination is safe once all reads of its old value are complete.
+  // Break cycles with t2, which no argument load or address calculation uses.
+  while (!pending.empty()) {
+    auto ready = std::ranges::find_if(pending, [&](const Argument &arg) {
+      return std::ranges::none_of(pending, [&](const Argument &other) { return other.src == arg.dst; });
+    });
+    if (ready == pending.end()) {
+      auto &src = pending.front().src;
+      std::println(out, "  mv t2, {}", *src);
+      src = Register::T2;
+    } else {
+      emit(*ready);
+      pending.erase(ready);
+    }
+  }
+  if (sret) {
+    address(Register::A0, result);
+  }
+}
+
+void
+MemAllocator::receiveResult(const sym::ValuePtr &result)
+{
+  if (!result || result->type->kind == type::TypeKind::UNIT || byReference(result->type)) {
+    return;
+  }
+  if (!isAggregate(result->type)) {
+    write(result, Register::A0);
+    return;
+  }
+  for (int i = 0; i < argumentSlots(result); ++i) {
+    aggregateSlot(result, i, toReg(i), true);
   }
 }
 
 void
 MemAllocator::returnAggregate(const sym::ValuePtr &value)
 {
-  stackalloc.access(out, "ld", Register::A0, resultSlot);
-  std::println(out, "  mv t0, a0");
-  address(Register::T1, value);
-  copy(value->type);
+  if (resultSlot >= 0) {
+    stackalloc.access(out, "ld", Register::A0, resultSlot);
+    std::println(out, "  mv t0, a0");
+    address(Register::T1, value);
+    copy(value->type);
+  } else {
+    for (int i = 0; i < argumentSlots(value); ++i) {
+      aggregateSlot(value, i, toReg(i), false);
+    }
+  }
 }
 
 } // namespace cg

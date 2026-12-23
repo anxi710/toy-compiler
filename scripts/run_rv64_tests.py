@@ -33,6 +33,57 @@ class Case:
     expected: int | tuple | str | None = None
     args: tuple = ()
     entry: str = "probe"
+    cc: tuple = ()
+
+
+C_WRAPPER = """
+typedef struct { int x; } One;
+typedef struct { int v[2]; } Two;
+typedef struct { int x, y; } Pair;
+typedef struct { int x; const int *p; } Tagged;
+typedef struct { int v[3]; } Three;
+typedef struct { int v[4]; } Four;
+typedef struct { int v[5]; } Five;
+extern One single(One);
+extern Two twice(Two);
+extern Pair swap_pair(Pair);
+extern Tagged tagged(Tagged);
+extern Three split(int, int, int, int, int, int, int, Three, Four, int);
+extern Four reverse(Four);
+extern Five large(Five, int);
+extern Four outbound(const int *);
+
+Four __wrap_foreign(One a, Two b, Pair c, Tagged d, Three e, Four f, Five g) {
+    return (Four){{a.x + b.v[1], c.y + *d.p, e.v[2] + f.v[0], f.v[3] + g.v[4]}};
+}
+
+int probe(void) {
+    int val = 37;
+    One a = single((One){-9});
+    Two b = twice((Two){{-1, 19}});
+    Pair c = swap_pair((Pair){13, -21});
+    Tagged d = tagged((Tagged){5, &val});
+    Four e = reverse((Four){{-3, 4, 7, -8}});
+    Three f = split(1, 2, 3, 4, 5, 6, 7, (Three){{8, 9, -10}}, e, 11);
+    Five g = large((Five){{-1, 2, 3, 4, 5}}, 6);
+    Four h = outbound(&val);
+    return a.x == -8 && b.v[0] == -2 && b.v[1] == 38
+        && c.x == -21 && c.y == 13 && d.x == 42 && d.p == &val
+        && e.v[0] == -8 && e.v[1] == 7 && e.v[2] == 4 && e.v[3] == -3
+        && f.v[0] == 36 && f.v[1] == 1 && f.v[2] == -2
+        && g.v[0] == -1 && g.v[1] == 2 && g.v[2] == 3 && g.v[3] == 4 && g.v[4] == 11
+        && h.v[0] == 4 && h.v[1] == 42 && h.v[2] == 19 && h.v[3] == 31;
+}
+"""
+
+
+def c_compiler():
+    if shutil.which("clang"):
+        targets = subprocess.run(["clang", "--print-targets"], capture_output=True, text=True)
+        if "riscv64" in targets.stdout:
+            return ("clang", "--target=riscv64-linux-gnu")
+    if shutil.which("riscv64-linux-gnu-gcc"):
+        return ("riscv64-linux-gnu-gcc",)
 
 
 def cases():
@@ -44,12 +95,36 @@ def cases():
     for fn in ("foo1", "foo2"):
         yield Case(f"6-2/{fn}", fixtures / "6-2.rs", entry=fn)
 
+    if cc := c_compiler():
+        yield Case("C interop", """
+            fn single(a:(i32,)) -> (i32,) { (a.0 + 1,) }
+            fn twice(a:[i32;2]) -> [i32;2] { [a[0] * 2, a[1] * 2] }
+            fn swap_pair(p:(i32,i32)) -> (i32,i32) { (p.1, p.0) }
+            fn tagged(t:(i32,&i32)) -> (i32,&i32) { (t.0 + *t.1, t.1) }
+            fn reverse(a:[i32;4]) -> [i32;4] { [a[3], a[2], a[1], a[0]] }
+            fn split(a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,g:i32,
+                     t:[i32;3], q:[i32;4], n:i32) -> [i32;3] {
+                [a + b + c + d + e + f + g + t[0], t[1] + q[0], t[2] + q[3] + n]
+            }
+            fn large(mut a:[i32;5], n:i32) -> [i32;5] {
+                a[4] = a[4] + n;
+                a
+            }
+            fn foreign(a:(i32,), b:[i32;2], c:(i32,i32), d:(i32,&i32),
+                       e:[i32;3], f:[i32;4], g:[i32;5]) -> [i32;4] { [0,0,0,0] }
+            fn outbound(p:&i32) -> [i32;4] {
+                foreign((1,),[2,3],(4,5),(6,p),[7,8,9],[10,11,12,13],[14,15,16,17,18])
+            }""", 1, cc=cc)
+    else:
+        print("SKIP C interop: no C compiler for RV64")
+
     minimum = -(2**31)
     for expr, arg, result in [
         ("17 - x", 5, 12), ("30 / x", 6, 5),
         ("x + 2047", 10, 2057), ("x - 2048", 10, -2038),
         ("x + 2048", 10, 2058), ("x - 2049", 10, -2039),
         ("x + 1", 2147483647, minimum), ("x - 1", minimum, 2147483647),
+        ("65536 * x", 32768, minimum), ("x * 2", minimum, 0),
         ("x * 3", 2147483647, 2147483645), ("42 / x", 0, -1),
         ("x / (0 - 1)", minimum, minimum),
         ("x % 0", -17, -17), ("x % 1", -7, 0), ("x % -1", minimum, 0),
@@ -167,7 +242,7 @@ def cases():
     terms = " + ".join(f"x{i} * {i}" for i in range(1, 13))
     many = f"fn many({params}) -> (i32, i32) {{ ({terms}, x8 - x12) }}"
     yield Case("stack args", f"fn probe({params}) -> i32 {{ {terms} }}", 650, tuple(range(1, 13)))
-    yield Case("stack args and sret", many, (650, -4), tuple(range(1, 13)), "many")
+    yield Case("stack args and pair result", many, (650, -4), tuple(range(1, 13)), "many")
     yield Case("outgoing stack args", many + """
         fn probe() -> i32 {
             let a = many(1,2,3,4,5,6,7,8,9,10,11,12);
@@ -190,8 +265,64 @@ def cases():
             let n = change(a, i);
             n + a[i].0[i]
         }""", 20, (1,))
-    yield Case("singleton sret", "fn probe(x: i32) -> (i32,) { (x,) }", (43,), (43,))
-    yield Case("array sret", "fn probe(x: i32) -> [i32; 2] { [x, x + 1] }", (7, 8), (7,))
+    yield Case("singleton result", "fn probe(x: i32) -> (i32,) { (x,) }", (43,), (43,))
+    yield Case("array result", "fn probe(x: i32) -> [i32; 2] { [x, x + 1] }", (7, 8), (7,))
+
+    yield Case("empty array and unit tuple", """
+        fn empty(a: [i32; 0], b: ((),)) -> [i32; 0] { a }
+        fn tail(a: [i32; 0], x: i32, b: ((),), y: i32) -> i32 { x * 10 + y }
+        fn probe(a: [i32; 0], x: i32, y: i32) -> i32 {
+            tail(empty(a, ((),)), x, ((),), y)
+        }""", 73, ((), 7, 3))
+    yield Case("12-byte result", """
+        fn probe(mut a: [i32; 3], n: i32) -> [i32; 3] {
+            a[1] = a[1] + n;
+            a
+        }""", (-7, 11, -5), ((-7, 9, -5), 2))
+    yield Case("16-byte tuple argument", """
+        fn probe(x: (i32, &i32)) -> (i32, &i32) { (x.0 + *x.1, x.1) }
+        """, (39, REF), ((2, REF),))
+    yield Case("large input and sret", """
+        fn probe(mut a: [i32; 5], x: i32) -> [i32; 5] {
+            a[3] = a[0] + x;
+            a
+        }""", (1, 2, 3, 10, 5), ((1, 2, 3, 4, 5), 9))
+    yield Case("sret shifts split argument", """
+        fn probe(a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,p:[i32;4],x:i32) -> [i32;5] {
+            [a + f, p[0], p[1], p[2], p[3] + x]
+        }""", (7, 7, 8, 9, 21), (1, 2, 3, 4, 5, 6, (7, 8, 9, 10), 11))
+    yield Case("outgoing sret and split argument", """
+        fn build(a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,p:[i32;4],x:i32) -> [i32;5] {
+            [a + f, p[0], p[1], p[2], p[3] + x]
+        }
+        fn probe(x:i32) -> i32 {
+            let r = build(x,2,3,4,5,6,[7,8,9,10],x);
+            r[0] + r[1] + r[2] + r[3] + r[4]
+        }""", 62, (11,))
+    yield Case("split and stacked aggregates", """
+        fn calc(a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,g:i32,p:[i32;3],
+                q:[i32;4],r:(i32,i32),mut s:[i32;5],t:i32) -> i32 {
+            s[0] = s[0] + t;
+            a + g + p[0] + p[2] + q[0] + q[3] + r.0 + r.1 + s[0]
+        }
+        fn probe(x:i32) -> i32 {
+            let s = [17,18,19,20,21];
+            let y = calc(1,2,3,4,5,6,7,[8,9,10],[11,12,13,14],(15,16),s,x);
+            y + s[0]
+        }""", 138, (22,))
+    yield Case("argument cycles and repeated sources", """
+        fn f(a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,g:i32,h:i32,i:i32) -> i32 {
+            a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i
+        }
+        fn probe(a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,g:i32,h:i32) -> i32 {
+            f(b,c,a,e,d,h,a,f,b)
+        }""", 172, tuple(range(1, 9)))
+    refs = "".join(f"let r{i} = &x;" for i in indices)
+    derefs = " + ".join(f"*r{i}" for i in indices)
+    yield Case("reference spills across call", f"""
+        fn identity(n: i32) -> i32 {{ n }}
+        fn probe(x: i32) -> i32 {{ {refs} identity(x) + {derefs} }}
+        """, 99, (3,))
 
     yield Case("scalar alias across calls", """
         fn update(x: &mut i32) { *x = *x * 2; }
@@ -225,9 +356,9 @@ def cases():
             let a = array(p.0, p.1);
             *a[0] * 10 + *a[1]
         }""", 83, (3, 8))
-    yield Case("aligned sret", "fn probe(x: &i32) -> (i32, &i32) { (*x, x) }",
+    yield Case("aligned pair result", "fn probe(x: &i32) -> (i32, &i32) { (*x, x) }",
                (37, REF), (REF,))
-    yield Case("pointer array sret", "fn probe(x: &i32) -> [&i32; 2] { [x, x] }",
+    yield Case("pointer array result", "fn probe(x: &i32) -> [&i32; 2] { [x, x] }",
                (REF, REF), (REF,))
     yield Case("aligned tuples", """
         fn left(x: &i32) -> (i32, &i32) { (4, x) }
@@ -285,49 +416,81 @@ def cases():
             """, TRAP, (index,))
 
 
+def layout(values):
+    fields = []
+    offset = 0
+    for value in values:
+        width = 8 if value == REF else 4
+        offset = (offset + width - 1) & -width
+        fields.append((offset, value))
+        offset += width
+    return fields, (offset + 7) // 8
+
+
 def wrapper(case):
-    # Reserve stack arguments, saved sp, a result buffer and caller-owned inputs.
+    # The first 56 bytes hold outgoing slots. Keep saved sp, return data,
+    # a shared pointee, and copies of aggregate arguments above them.
     code = [".text", ".option norvc", ".globl _start", "_start:",
-            "addi sp, sp, -256", "sd sp, 56(sp)"]
+            "addi sp, sp, -512", "sd sp, 56(sp)", "li t1, 37", "sw t1, 128(sp)"]
     checks = [("ld t0, 56(sp)", "sp"), ("lla t0, .Lreturned", "ra")]
     for i in range(12):
         value = 0x1234567800 + i
         code.append(f"li s{i}, {value}")
         checks.append((f"li t0, {value}", f"s{i}"))
 
+    def field(base, offset, value, initialize=False):
+        addr = f"{base + offset}(sp)"
+        load = "addi t1, sp, 128" if value == REF else f"li t1, {value}"
+        width = "d" if value == REF else "w"
+        if initialize:
+            code.extend([load, f"s{width} t1, {addr}"])
+        checks.append((f"l{width} t0, {addr}\n{load}", "t1"))
+
+    slot = 0
+    returned = []
     result = case.expected
-    sret = isinstance(result, tuple)
-    if sret:
-        code.append("addi a0, sp, 64")
-        offset = 64
-        for value in result:
-            if value == REF:
-                offset = (offset + 7) & ~7
-                checks.append((f"ld t0, {offset}(sp)\naddi t1, sp, 128", "t1"))
-                offset += 8
-            else:
-                checks.append((f"lw t0, {offset}(sp)\nli t1, {value}", "t1"))
-                offset += 4
+    if isinstance(result, tuple):
+        fields, words = layout(result)
+        assert words <= 8
+        if words > 2:
+            code.append("addi a0, sp, 64")
+            checks.append(("addi t0, sp, 64", "a0"))
+            slot = 1
+        else:
+            returned = [f"sd a{i}, {64 + 8*i}(sp)" for i in range(words)]
+        for offset, value in fields:
+            field(64, offset, value)
     elif isinstance(result, int):
         checks.append((f"li t0, {result}", "a0"))
 
-    for slot, arg in enumerate(case.args, start=int(sret)):
+    def argument(op, source):
+        nonlocal slot
         reg = f"a{slot}" if slot < 8 else "t0"
-        if arg == REF:
-            code.extend([f"addi {reg}, sp, 128", "li t1, 37", "sw t1, 128(sp)"])
-        elif isinstance(arg, tuple):
-            base = 128 + 16 * slot
-            code.append(f"addi {reg}, sp, {base}")
-            for i, value in enumerate(arg):
-                addr = f"{base + 4*i}(sp)"
-                code.extend([f"li t1, {value}", f"sw t1, {addr}"])
-                checks.append((f"lw t0, {addr}\nli t1, {value}", "t1"))
-        else:
-            code.append(f"li {reg}, {arg}")
+        code.append(f"{op} {reg}, {source}")
         if slot >= 8:
+            assert (slot - 8)*8 < 56
             code.append(f"sd t0, {(slot - 8)*8}(sp)")
+        slot += 1
 
-    code.extend([f"call {case.entry}", ".Lreturned:"])
+    base = 136
+    for arg in case.args:
+        if arg == REF:
+            argument("addi", "sp, 128")
+        elif isinstance(arg, tuple):
+            fields, words = layout(arg)
+            assert base + 8*words <= 512
+            for offset, value in fields:
+                field(base, offset, value, initialize=True)
+            if words > 2:
+                argument("addi", f"sp, {base}")
+            else:
+                for i in range(words):
+                    argument("ld", f"{base + 8*i}(sp)")
+            base += 8*words
+        else:
+            argument("li", arg)
+
+    code.extend([f"call {case.entry}", ".Lreturned:", *returned])
     # Exit 1 for sp, 2 for ra, 3..14 for s0..s11 and 15+ for data mismatches.
     for status, (load, reg) in enumerate(checks, 1):
         code.extend([load, f"li t2, {status}", f"bne t0, {reg}, .Lfail"])
@@ -447,7 +610,15 @@ def build(case, opt, directory, assemble, linker):
                    check=True, timeout=10)
     (directory / "test.s").write_text(wrapper(case) + (directory / "output.s").read_text())
     assemble(directory)
-    subprocess.run([*linker, "-m", "elf64lriscv", "-o", "test.elf", "test.o"],
+    objects = ["test.o"]
+    if case.cc:
+        subprocess.run([*case.cc, "-march=rv64im", "-mabi=lp64", "-O2", "-ffreestanding",
+                        "-fno-stack-protector", "-c", "-x", "c", "-", "-o", "wrapper.o"],
+                       cwd=directory, input=C_WRAPPER, text=True, check=True, timeout=10)
+        # The language has no extern declarations. Redirect the typed stub
+        # to the C callee, whose four-element array starts in a7 and ends on the stack.
+        objects.extend(["wrapper.o", "--wrap=foreign"])
+    subprocess.run([*linker, "-m", "elf64lriscv", "-o", "test.elf", *objects],
                    cwd=directory, check=True, timeout=10)
     return directory / "test.elf"
 
@@ -504,6 +675,8 @@ def main():
                         if status:
                             raise RuntimeError(f"wrapper status {status}")
                         passed[backend, mode] += 1
+                        if case.cc:
+                            print(f"PASS {case.name} {case.cc[0]} {mode} {backend}")
                     except Exception as exc:
                         print(f"FAIL {case.name} {mode} {backend}: {exc}")
                         failed += 1
