@@ -29,6 +29,7 @@ SYNTAX_ERRORS = {
     "malformed-pattern": "fn f(b:bool) { match b { true -> 1, false => 2 } }",
     "missing-arm-comma": "fn f(b:bool) { match b { true => 1 false => 2 } }",
     "missing-brace": "fn f() {",
+    "missing-brace-newline": "fn f() {\n",
     "missing-semicolon": "fn f() { 1 2; }",
     "missing-expression": "fn f() { let a = ; }",
     "large-index": "fn f() { (1, 2).2147483648; }",
@@ -140,7 +141,22 @@ FRONTEND_CASES = {
     "for-struct": ("struct S { x:i32 } fn f(a:[S;2]) -> i32 { let mut n = 0; "
                    "for v in a { n = n + v.x; } n }", None),
     "constant-index": ("fn f(a:[i32;2]) -> i32 { a[1] }", None),
+    "index-edges": ("fn f(a:[i32;2]) -> i32 { a[0] + a[1] + a[2 - 1] }", None),
+    "index-wrapping": ("fn f(a:[i32;2]) -> i32 { a[65536 * 65536] + a[-2147483648 % -1] }", None),
+    "index-end": ("fn probe() -> i32 { let a = [1, 2]; a[2] }", "OutOfBoundsAccess"),
+    "index-large": ("fn f(a:[i32;2]) { a[3]; }", "OutOfBoundsAccess"),
+    "index-negative": ("fn f(a:[i32;2]) { a[-1]; }", "OutOfBoundsAccess"),
+    "index-min": ("fn f(a:[i32;2]) { a[-2147483648]; }", "OutOfBoundsAccess"),
+    "index-parentheses": ("fn f(a:[i32;2]) { a[(2)]; }", "OutOfBoundsAccess"),
+    "index-negate": ("fn f(a:[i32;2]) { a[-(1)]; }", "OutOfBoundsAccess"),
+    "index-add": ("fn f(a:[i32;2]) { a[1 + 2]; }", "OutOfBoundsAccess"),
+    "index-overflow": ("fn f(a:[i32;2]) { a[-2147483648 / -1]; }", "OutOfBoundsAccess"),
+    "index-div-zero": ("fn f(a:[i32;2]) { a[1 / 0]; }", "OutOfBoundsAccess"),
+    "index-empty": ("fn f(a:[i32;0]) { a[0]; }", "OutOfBoundsAccess"),
+    "index-nested": ("fn f(m:[[i32;2];3]) { m[0][2]; }", "OutOfBoundsAccess"),
+    "index-write": ("fn f() { let mut a = [1, 2]; a[2] = 0; }", "OutOfBoundsAccess"),
     "dynamic-index": ("fn f(a:[i32;2],i:i32) -> i32 { a[i] }", None),
+    "unit-binding": ("fn a() {} fn b() { let mut x = a(); }", None),
     "duplicate-function": ("fn f() {} fn f() {}", "DuplicateFunction"),
     "duplicate-signature-change": ("fn f() {} fn f(x: i32) -> i32 { x }", "DuplicateFunction"),
     "duplicate-before-body": ("fn f() { missing(); } fn f() {}", "DuplicateFunction"),
@@ -258,6 +274,10 @@ FRONTEND_CASES = {
     "recover-scopes": ("fn f() { true && ; if true {} else ; while true ; let a = ; }",
                        "UnexpectedToken"),
     "warn-return": ("fn f() { return; 1; 2; }", None),
+    "warn-zero": ("fn f(x:i32) -> i32 { x / 0 + x % 0 + x / (1 - 1) }", None),
+    "warn-divisor": ("fn f(x:i32) -> i32 { 1 / x + x % (3 - 1) }", None),
+    "warn-tabs": ("fn f() {\n\t1 /\t0;\n}", None),
+    "warn-mixed": ("fn f() { let a = 1; return; 2; }", None),
     "warn-short-circuit": ("fn f(b: bool) -> i32 { loop { b && { break 1; true }; break 0; } }", None),
     "warn-unreachable-tail": ("fn f(x: &i32) { return; (x, x) }", None),
     "warn-conditional-break": ("fn f(b: bool) -> i32 { loop { if b { break; } return 1; } 2 }", None),
@@ -273,10 +293,19 @@ FRONTEND_CASES = {
 
 
 DIAGNOSTICS = {
+    "missing-brace": {"(row: 1, col: 9)": 1, "|         ^": 1},
+    "missing-brace-newline": {"(row: 2, col: 1)": 1, "| ^": 1},
+    "index-add": {"数组长度为 2，索引 3 越界": 1},
+    "index-min": {"数组长度为 2，索引 -2147483648 越界": 1},
+    "index-div-zero": {"Warning[DivisionByZero]": 1, "数组长度为 2，索引 -1 越界": 1},
     "recover-statements": {"Error[UnexpectedToken]": 3},
     "recover-items": {"Error[UnexpectedToken]": 4},
     "recover-scopes": {"Error[UnexpectedToken]": 4},
     "warn-return": {"Warning[UnreachableCode]": 1},
+    "warn-zero": {"Warning[DivisionByZero]": 3},
+    "warn-divisor": {"Warning[": 0},
+    "warn-tabs": {"(row: 2, col: 9)": 1, "    1 / 0;": 1, "|         ^": 1},
+    "warn-mixed": {"Warning[UnusedVariable]": 1, "Warning[UnreachableCode]": 1},
     "warn-short-circuit": {"Warning[UnreachableCode]": 1},
     "warn-unreachable-tail": {"Warning[UnreachableCode]": 1},
     "warn-conditional-break": {"Warning[": 0},
@@ -295,8 +324,8 @@ LOOP_IR = {
 }
 
 
-def run(source, mode, error, opt="", expected=None):
-    flags = [mode] + ([opt] if opt else [])
+def run(source, mode, error, opt="", expected=None, diagnostics=None):
+    flags = [*mode.split(), *opt.split()]
     name = " ".join([source.name, *flags])
     with tempfile.TemporaryDirectory() as tmp:
         try:
@@ -309,11 +338,13 @@ def run(source, mode, error, opt="", expected=None):
             return "FAIL", None
 
         data = None
-        outputs = list(Path(tmp).iterdir()) if error else list(Path(tmp).glob("output.*"))
+        outputs = list(Path(tmp).iterdir()) if error or not mode else list(Path(tmp).glob("output.*"))
         if error:
             ok = result.returncode == 1 and not outputs and error in result.stderr
             if error == "Error[DuplicateFunction]":
                 ok = ok and result.stderr.count("Error[") == 1
+        elif not mode:
+            ok = result.returncode == 0 and not outputs
         else:
             output = Path(tmp) / ("output.ir" if mode == "--ir" else "output.s")
             ok = result.returncode == 0 and outputs == [output] and output.stat().st_size > 0
@@ -324,7 +355,9 @@ def run(source, mode, error, opt="", expected=None):
                     print(f"FAIL {name} output differs from equivalent option")
                     return "FAIL", None
 
-        for diagnostic, count in DIAGNOSTICS.get(source.stem, {}).items():
+        if diagnostics is None:
+            diagnostics = DIAGNOSTICS.get(source.stem, {})
+        for diagnostic, count in diagnostics.items():
             if result.stderr.count(diagnostic) != count:
                 print(f"FAIL {name} expected {count} occurrences of {diagnostic}")
                 ok = False
@@ -352,10 +385,10 @@ def main():
         raise SystemExit("Run make all to build the compiler first.")
     counts = Counter()
 
-    def test(source, mode, error=None, opt="", expected=None):
+    def test(source, mode, error=None, opt="", expected=None, diagnostics=None):
         if error and opt != "-O2":
             error = f"Error[{error}]"
-        status, data = run(source, mode, error, opt, expected)
+        status, data = run(source, mode, error, opt, expected, diagnostics)
         counts[status] += 1
         return data
 
@@ -391,6 +424,24 @@ def main():
                 test(source, mode, error)
                 if not error:
                     test(source, mode, opt="-O")
+
+        for name, suppress, kind in [
+            ("warn-zero", "-Wno-div-by-zero", "DivisionByZero"),
+            ("warn-shadow", "-Wno-unused", "UnusedVariable"),
+            ("warn-return", "-Wno-unreachable", "UnreachableCode"),
+        ]:
+            source = Path(tmp) / f"{name}.rs"
+            for mode in ("--ir", "--asm"):
+                for flags in (suppress, "-w", f"{suppress} -Werror", "-Werror --no-warnings"):
+                    test(source, mode, opt=flags, diagnostics={"Warning[": 0})
+                test(source, mode, kind, "-Werror", diagnostics={"Warning[": 0})
+
+        mixed = Path(tmp) / "warn-mixed.rs"
+        test(mixed, "--ir --asm", "UnreachableCode", "-Werror -Wno-unused",
+             diagnostics={"UnusedVariable": 0, "1 error emitted": 1})
+        test(mixed, "", "UnusedVariable", "-Werror",
+             diagnostics={"Error[UnreachableCode]": 1, "2 errors emitted": 1})
+        test(mixed, "", opt="-Wno-unused -Wno-unreachable -Werror", diagnostics={"Warning[": 0})
 
     print(f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['XFAIL']} xfailed")
     return int(counts["FAIL"] != 0)

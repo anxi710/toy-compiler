@@ -12,7 +12,7 @@
 
 namespace cpr {
 
-Compiler::Compiler(const std::string &file)
+Compiler::Compiler(const std::string &file, const err::WarningOptions &warnings)
 {
   // 读取输入文件
   std::ifstream in(file);
@@ -23,7 +23,7 @@ Compiler::Compiler(const std::string &file)
   std::string source{std::istreambuf_iterator<char>(in), {}};
 
   // 初始化错误报告器
-  reporter = std::make_unique<err::ErrReporter>(source); // 保留原始文本信息
+  reporter = std::make_unique<err::ErrReporter>(source, warnings); // 保留原始文本信息
 
   // 删除注释
   std::istringstream iss{preproc::removeAnnotations(source, *reporter)};
@@ -58,6 +58,17 @@ finishOutput(std::ofstream &out, const std::string &filename)
   return out.good();
 }
 
+bool
+Compiler::analyze()
+{
+  // 先收集类型和函数签名，再解析函数体并生成中间代码
+  if (!ast_root && !reporter->hasErrs()) {
+    ast_root = parser->parseProgram();
+  }
+  reporter->displayDiagnostics();
+  return !reporter->hasErrs();
+}
+
 /**
  * @brief 生成中间代码
  * @param file 输出文件名（不带后缀）
@@ -65,12 +76,7 @@ finishOutput(std::ofstream &out, const std::string &filename)
 bool
 Compiler::generateIR(const std::string &file, bool print, bool optimize)
 {
-  // 先收集类型和函数签名，再解析函数体并生成中间代码
-  if (!ast_root && !reporter->hasErrs()) {
-    ast_root = parser->parseProgram();
-  }
-  reporter->displayDiagnostics();
-  if (reporter->hasErrs()) {
+  if (!analyze()) {
     return false;
   }
 

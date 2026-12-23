@@ -10,7 +10,7 @@ namespace err {
 
 class ErrReporter;
 
-enum class WarningType : std::uint8_t { UNREACHABLE_CODE, UNUSED_VARIABLE };
+enum class WarningType : std::uint8_t { UNREACHABLE_CODE, UNUSED_VARIABLE, DIVISION_BY_ZERO };
 
 // 词法错误码
 enum class LexErrType : std::uint8_t {

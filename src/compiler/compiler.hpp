@@ -17,9 +17,10 @@ constexpr std::uint8_t B_RISC_V = 2; // 生成 risc-v 汇编代码
 // 编译器类，维护编译器模块的调用逻辑
 class Compiler {
 public:
-  Compiler(const std::string &file);
+  Compiler(const std::string &file, const err::WarningOptions &warnings = {});
 
 public:
+  bool analyze();
   bool generateIR(const std::string &file, bool print = true, bool optimize = false);
   bool generateAssemble(const std::string &file, bool optimize = false);
 

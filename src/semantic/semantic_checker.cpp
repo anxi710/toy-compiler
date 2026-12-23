@@ -20,8 +20,10 @@
  * @note The file assumes that AST nodes and type system utilities are defined elsewhere.
  * @author anxi
  */
-#include <ranges>
 #include <cassert>
+#include <cstdint>
+#include <optional>
+#include <ranges>
 
 #include "panic.hpp"
 #include "symbol.hpp"
@@ -404,6 +406,44 @@ SemanticChecker::visit(ast::Variable &var)
   var.place = ast::Expr::Place::DIRECT;
 }
 
+static std::optional<int32_t>
+constantInt(ast::Expr &expr)
+{
+  struct Evaluator : ast::BaseVisitor {
+    std::optional<int32_t> value;
+
+    void visit(ast::Number &num) override { value = num.value; }
+
+    void visit(ast::BracketExpr &bracket) override {
+      if (bracket.expr) value = constantInt(**bracket.expr);
+    }
+
+    void visit(ast::UnaryExpr &unary) override {
+      if (auto operand = constantInt(*unary.operand)) {
+        value = int32_t(-int64_t(*operand));
+      }
+    }
+
+    void visit(ast::AriExpr &arith) override {
+      auto lhs = constantInt(*arith.lhs);
+      auto rhs = constantInt(*arith.rhs);
+      if (!lhs || !rhs) return;
+
+      // Widen each operation before wrapping to i32, including INT32_MIN / -1.
+      int64_t a = *lhs, b = *rhs;
+      switch (arith.op) {
+        case ast::AriOper::ADD: value = int32_t(a + b); break;
+        case ast::AriOper::SUB: value = int32_t(a - b); break;
+        case ast::AriOper::MUL: value = int32_t(a * b); break;
+        case ast::AriOper::DIV: value = b == 0 ? -1 : int32_t(a / b); break;
+        case ast::AriOper::REM: value = b == 0 ? *lhs : int32_t(a % b); break;
+      }
+    }
+  } evaluator;
+  if (expr.type.type == type::TypeFactory::INT_TYPE) expr.accept(evaluator);
+  return evaluator.value;
+}
+
 void
 SemanticChecker::visit(ast::ArrAcc &aacc)
 {
@@ -433,8 +473,6 @@ SemanticChecker::visit(ast::ArrAcc &aacc)
     aacc.type = ast::Type{type::TypeFactory::ANY_TYPE};
     aacc.res_mut = true; // 避免报错过多
   } else if (aacc.idx->type != ast::Type{type::TypeFactory::INT_TYPE}) {
-    // NOTE: 数组访问越界是运行时的问题！！！
-
     // 索引必须是一个整数！
     reporter.report(
       err::SemErrType::TYPE_MISMATCH,
@@ -449,7 +487,11 @@ SemanticChecker::visit(ast::ArrAcc &aacc)
     aacc.type = ast::Type{type::TypeFactory::ANY_TYPE};
     aacc.res_mut = true; // 避免报错过多
   } else {
-    // everything is normal~
+    if (auto index = constantInt(*aacc.idx); index && (*index < 0 || *index >= arr_type->size())) {
+      reporter.report(err::SemErrType::OUT_OF_BOUNDS_ACCESS,
+        std::format("数组长度为 {}，索引 {} 越界", arr_type->size(), *index),
+        aacc.idx->pos, ctx.getCurScopeName());
+    }
     aacc.type = ast::Type{arr_type->getElemType()};
     aacc.res_mut = aacc.base->res_mut;
   }
@@ -698,6 +740,10 @@ SemanticChecker::visit(ast::AriExpr &aexpr)
       aexpr.pos,
       ctx.getCurScopeName()
     );
+  } else if ((aexpr.op == ast::AriOper::DIV || aexpr.op == ast::AriOper::REM)
+             && constantInt(*aexpr.rhs) == 0) {
+    reporter.warn(err::WarningType::DIVISION_BY_ZERO,
+      aexpr.op == ast::AriOper::DIV ? "除法的除数为零" : "取余运算的除数为零", aexpr.rhs->pos);
   }
 }
 

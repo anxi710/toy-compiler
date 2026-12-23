@@ -168,7 +168,7 @@ def cases():
         ("x + 1", 2147483647, minimum), ("x - 1", minimum, 2147483647),
         ("65536 * x", 32768, minimum), ("x * 2", minimum, 0),
         ("x * 3", 2147483647, 2147483645), ("42 / x", 0, -1),
-        ("x / (0 - 1)", minimum, minimum),
+        ("x / (0 - 1)", minimum, minimum), ("x / 0", 17, -1),
         ("x % 0", -17, -17), ("x % 1", -7, 0), ("x % -1", minimum, 0),
         ("x % 5", -17, -2), ("17 % x", -5, 2), ("0 % x", 0, 0),
         ("x % 7 * 2 / 3 + 1", 11, 3), ("x * 2 % 7", 5, 3),
@@ -209,10 +209,10 @@ def cases():
             !(i < 2 && a[i] == 4) && (i >= 2 || a[i] == 5)
         }""", 1, (2,))
     yield Case("constant short circuit", """
-        fn probe() -> bool {
+        fn probe(i: i32) -> bool {
             let a = [true];
-            false && a[1] || true || a[2]
-        }""", 1)
+            false && a[i] || true || a[i + 1]
+        }""", 1, (1,))
     yield Case("short-circuit blocks", """
         fn probe(b: bool) -> i32 {
             let mut x = 0;
@@ -548,9 +548,11 @@ def cases():
             for v in a { n = n + v.n + a[i].n; }
             n
         }""", TRAP, (2,))
-    yield Case("constant bounds", "fn probe() -> i32 { let a = [1, 2]; a[2] }", TRAP)
     for index in (2, -1):
-        yield Case(f"dynamic bounds {index}", """
+        yield Case(f"dynamic read bounds {index}", """
+            fn probe(i: i32) -> i32 { let a = [1, 2]; a[i] }
+            """, TRAP, (index,))
+        yield Case(f"dynamic write bounds {index}", """
             fn probe(i: i32) -> i32 { let mut a = [1, 2]; a[i] = 7; a[0] }
             """, TRAP, (index,))
 
