@@ -20,11 +20,12 @@ public:
   Compiler(const std::string &file);
 
 public:
-  bool generateIR(const std::string &file, bool print = true);
-  bool generateAssemble(const std::string &file);
+  bool generateIR(const std::string &file, bool print = true, bool optimize = false);
+  bool generateAssemble(const std::string &file, bool optimize = false);
 
 private:
   ast::ProgPtr ast_root = nullptr;
+  bool optimized = false;
 
   std::unique_ptr<lex::Lexer>             lexer;    // lexer
   std::unique_ptr<par::Parser>            parser;   // parser
