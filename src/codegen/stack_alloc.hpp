@@ -8,6 +8,12 @@
 
 namespace cg {
 
+constexpr std::int64_t
+alignUp(std::int64_t size, int alignment)
+{
+  return (size + alignment - 1) / alignment * alignment;
+}
+
 // The fixed, 16-byte aligned frame starts with outgoing stack arguments.
 // ra occupies 0..7 unless an outgoing area precedes it.
 // Callee saves use aligned doublewords. Both i32 and bool spill as aligned words.

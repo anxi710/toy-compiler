@@ -65,6 +65,25 @@ CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
       case ir::IROp::INDEX: case ir::IROp::DOT:
         emitAccess(code);
         break;
+      case ir::IROp::ADDR:
+        if (code->arg1.value->type->kind != type::TypeKind::UNIT) {
+          auto dst = memalloc.destination(code->dst.value);
+          memalloc.address(dst, code->arg1.value);
+          memalloc.write(code->dst.value, dst);
+        }
+        break;
+      case ir::IROp::LOAD:
+        if (code->dst.value->type->kind != type::TypeKind::UNIT) {
+          memalloc.moveTo(Register::T1, code->arg1.value);
+          memalloc.load(code->dst.value);
+        }
+        break;
+      case ir::IROp::STORE:
+        if (code->arg1.value && code->arg1.value->type->kind != type::TypeKind::UNIT) {
+          memalloc.moveTo(Register::T0, code->dst.value);
+          memalloc.storeThrough(code->arg1.value);
+        }
+        break;
       case ir::IROp::ASSIGN: emitAssign(code); break;
       case ir::IROp::GOTO:   emitGoto(code);   break;
       case ir::IROp::BEQZ:   emitBeqz(code);   break;
@@ -131,11 +150,13 @@ CodeGenerator::emitMake(const ir::IRQuadPtr &code)
   int offset = 0;
   for (const auto &elem : code->elems) {
     if (elem.value && elem.value->type->kind != type::TypeKind::UNIT) {
+      offset = alignUp(offset, layoutAlign(elem.value->type));
       memalloc.store(code->dst.value, elem.value, offset);
       offset += layoutSize(elem.value->type);
     }
   }
-  CHECK(offset == layoutSize(code->dst.value->type), "inconsistent aggregate layout");
+  const auto &type = code->dst.value->type;
+  CHECK(alignUp(offset, layoutAlign(type)) == layoutSize(type), "inconsistent aggregate layout");
 }
 
 void
@@ -165,9 +186,7 @@ CodeGenerator::emitAccess(const ir::IRQuadPtr &code)
     if (idx < 0 || idx >= base->type->size()) {
       std::println(out, "  ebreak");
     } else if (code->op == ir::IROp::DOT) {
-      for (int i = 0; i < idx; ++i) {
-        offset += layoutSize(base->type->getElemType(i));
-      }
+      offset = fieldOffset(base->type, idx);
     } else {
       offset = idx * size;
     }
@@ -179,16 +198,7 @@ CodeGenerator::emitAccess(const ir::IRQuadPtr &code)
     }
   }
 
-  if (memalloc.indirect(dst)) {
-    memalloc.saveAddress(dst, Register::T1);
-  } else if (isAggregate(dst->type)) {
-    memalloc.address(Register::T0, dst);
-    memalloc.copy(size);
-  } else if (size) {
-    auto reg = memalloc.destination(dst);
-    std::println(out, "  lw {}, 0(t1)", reg);
-    memalloc.write(dst, reg);
-  }
+  memalloc.load(dst);
 }
 
 void

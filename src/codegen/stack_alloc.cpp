@@ -6,12 +6,6 @@
 
 namespace cg {
 
-static int
-alignUp(int size, int alignment)
-{
-  return (size + alignment - 1) / alignment * alignment;
-}
-
 void
 StackAllocator::reset(size_t maxArgs)
 {
