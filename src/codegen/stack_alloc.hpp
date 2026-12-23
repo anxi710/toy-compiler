@@ -8,14 +8,16 @@
 
 namespace cg {
 
-// RV64IM: offsets start at the fixed, 16-byte aligned sp. ra occupies 0..7.
+// The fixed, 16-byte aligned frame starts with outgoing stack arguments.
+// ra occupies 0..7 unless an outgoing area precedes it.
 // Callee saves use aligned doublewords. Both i32 and bool spill as aligned words.
 class StackAllocator {
 public:
-  void reset();
+  void reset(size_t maxArgs);
   int alloc(int size, int alignment = 4);
   void useCallee(Register reg);
 
+  void loadArg(std::ostream &out, Register dst, size_t index) const;
   void enterFunc(std::ostream &out) const;
   void retFunc(std::ostream &out) const;
   void access(std::ostream &out, std::string_view op, Register reg, int offset) const;
@@ -23,7 +25,8 @@ public:
 private:
   void spMove(std::ostream &out, int sign) const;
 
-  int usage = REG_SIZE;
+  int raOffset = 0;
+  int usage = 0;
   std::map<Register, int> saved;
 };
 

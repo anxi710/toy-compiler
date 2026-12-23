@@ -1,21 +1,11 @@
 #pragma once
 
-#include <memory>
 #include <vector>
-#include <sstream>
+#include <ostream>
 
 #include "mem_alloc.hpp"
-#include "reg_alloc.hpp"
-#include "stack_alloc.hpp"
 
 namespace ast { struct Prog; }
-
-namespace ir {
-
-struct IRQuad;
-using IRQuadPtr = std::shared_ptr<IRQuad>;
-
-} // namespace ir
 
 namespace sym { class SymbolTable; }
 
@@ -31,10 +21,9 @@ public:
 private:
   void generateFunc(const std::vector<ir::IRQuadPtr> &funccode);
 
-  void emitFunc(const ir::IRQuadPtr &code);
   void emitRet(const ir::IRQuadPtr &code);
   void emitMake(const ir::IRQuadPtr &code);
-  void emitAccess(const ir::IRQuadPtr &code, bool lvalue);
+  void emitAccess(const ir::IRQuadPtr &code);
   void emitAssign(const ir::IRQuadPtr &code);
   void emitGoto(const ir::IRQuadPtr &code);
   void emitBeqz(const ir::IRQuadPtr &code);
@@ -43,7 +32,7 @@ private:
   void emitLabel(const ir::IRQuadPtr &code);
   void emitCall(const ir::IRQuadPtr &code);
 
-  void emitBinary(const ir::IRQuadPtr &code);
+  void emitBinary(const ir::IRQuadPtr &code, Register dst);
   bool emitImmBinary(const ir::IRQuadPtr &code, Register src, Register dst);
   inline void emitAdd(Register lhs, Register rhs, Register dst);
   inline void emitSub(Register lhs, Register rhs, Register dst);
@@ -57,13 +46,11 @@ private:
   inline void emitLeq(Register lhs, Register rhs, Register dst);
 
 private:
-  std::ostream &output;
+  std::ostream &out;
   sym::SymbolTable &symtab;
   type::TypePtr returnType;
-  std::ostringstream out;
   StackAllocator stackalloc;
-  RegAllocator regalloc{out, stackalloc};
-  MemAllocator memalloc{out, regalloc, stackalloc};
+  MemAllocator memalloc{out, stackalloc};
 };
 
 } // namespace cg
