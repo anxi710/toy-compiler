@@ -38,6 +38,8 @@
   _(RetExpr) \
   _(VarDeclStmt) \
   _(AssignExpr) \
+  _(LogicalExpr) \
+  _(UnaryExpr) \
   _(CmpExpr) \
   _(AriExpr) \
   _(CallExpr) \

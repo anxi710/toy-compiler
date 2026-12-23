@@ -63,6 +63,7 @@ private:
   auto nextToken() -> lex::Token;
   void advance();
   bool match(lex::TokenType type);
+  bool matchAmp();
   bool check(lex::TokenType type) const;
   bool checkAhead(lex::TokenType type);
   [[noreturn]] void unexpected(const std::string &msg);
@@ -71,7 +72,6 @@ private:
 
   auto parseID() -> std::pair<std::string, util::Position>;
   auto parseInnerVarDecl() -> std::tuple<bool, std::string, util::Position>;
-  auto parseFuncDecl() -> ast::FuncDeclPtr;
   auto parseFuncHeaderDecl() -> ast::FuncHeaderDeclPtr;
   auto parseArg() -> ast::ArgPtr;
   auto parseType() -> ast::Type;
@@ -86,6 +86,7 @@ private:
   auto parseAssignExpr(ast::ExprPtr lval) -> ast::AssignExprPtr;
   auto parseArrAcc(ast::ExprPtr val) -> ast::ArrAccPtr;
   auto parseTupAcc(ast::ExprPtr val) -> ast::TupAccPtr;
+  auto parseLogicalExpr(ast::LogicalExpr::Op op) -> ast::ExprPtr;
   auto parseCmpExpr() -> ast::ExprPtr;
   auto parseAddExpr() -> ast::ExprPtr;
   auto parseMulExpr() -> ast::ExprPtr;

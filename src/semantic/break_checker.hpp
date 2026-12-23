@@ -25,6 +25,11 @@ public:
   void visit(ast::BreakExpr &bexpr) override;
   void visit(ast::AssignExpr &aexpr) override;
   void visit(ast::BracketExpr &bexpr) override;
+  void visit(ast::UnaryExpr &expr) override { expr.operand->accept(*this); }
+  void visit(ast::LogicalExpr &expr) override {
+    expr.lhs->accept(*this);
+    expr.rhs->accept(*this);
+  }
   void visit(ast::IfExpr &iexpr) override;
   void visit(ast::ElseClause &eclause) override;
 

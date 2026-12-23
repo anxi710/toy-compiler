@@ -502,9 +502,14 @@ SemanticChecker::visit(ast::AssignExpr &aexpr)
   // Rust 中赋值表达式的值并不是左值！而是 ()
   aexpr.type = ast::Type{type::TypeFactory::UNIT_TYPE};
 
+  if (aexpr.rval->is_var) {
+    checkInit(*aexpr.rval);
+  }
+
   // NOTE: res_mut 表示了表达式的计算结果是否可变
   //       这里只有变量及其数组或元组访问是可能可变的
   //       其余表达式的计算记过均是不可变的！
+  bool assignable = aexpr.lval->res_mut;
   if (aexpr.lval->is_var) {
     // 赋值表达式中并不需要检查左值变量是否初始化
     // 赋值是给变量初始化的一种手段！
@@ -516,22 +521,11 @@ SemanticChecker::visit(ast::AssignExpr &aexpr)
       }
     }
 
-    if (aexpr.lval->symbol != nullptr) {
-      if (aexpr.lval->symbol->init && !aexpr.lval->symbol->mut) {
-        // 对于 immutable 的变量而言，
-        // 允许未初始化情况下的第一次赋值，将该次赋值视为初始化
-        // 后面的赋值则视为错误！
-        reporter.report(
-          err::SemErrType::ASSIGN_IMMUTABLE,
-          "赋值表达式的左值不可变",
-          aexpr.lval->pos,
-          ctx.getCurScopeName()
-        );
-        return;
-      }
-      aexpr.lval->symbol->init = true;
+    if (aexpr.lval->symbol) {
+      assignable = ctx.recordAssignment(aexpr.lval->symbol);
     }
-  } else if (!aexpr.lval->res_mut) {
+  }
+  if (!assignable) {
     reporter.report(
       err::SemErrType::ASSIGN_IMMUTABLE,
       "赋值表达式的左值不可变",
@@ -539,11 +533,6 @@ SemanticChecker::visit(ast::AssignExpr &aexpr)
       ctx.getCurScopeName()
     );
     return;
-  }
-
-  if (aexpr.rval->is_var) {
-    // 检查变量是否初始化
-    checkInit(*aexpr.rval);
   }
 
   if (aexpr.lval->type != aexpr.rval->type) {
@@ -559,6 +548,35 @@ SemanticChecker::visit(ast::AssignExpr &aexpr)
     );
     return;
   }
+}
+
+void
+SemanticChecker::visit(ast::UnaryExpr &expr)
+{
+  auto &operand = *expr.operand;
+  if (operand.is_var) {
+    checkInit(operand);
+  }
+  bool neg = expr.op == ast::UnaryExpr::Op::NEG;
+  expr.type = ast::Type{neg ? type::TypeFactory::INT_TYPE : type::TypeFactory::BOOL_TYPE};
+  if (operand.type != expr.type) {
+    reporter.report(err::SemErrType::TYPE_MISMATCH,
+      std::format("一元运算符 {} 需要 {} 类型的值，但实际为 {}",
+        neg ? "-" : "!", expr.type.str(), operand.type.str()),
+      expr.pos, ctx.getCurScopeName());
+  }
+}
+
+void
+SemanticChecker::visit(ast::LogicalExpr &expr)
+{
+  for (const auto &operand : {expr.lhs, expr.rhs}) {
+    if (operand->is_var) {
+      checkInit(*operand);
+    }
+    checkCondition(*operand, operand->pos);
+  }
+  expr.type = ast::Type{type::TypeFactory::BOOL_TYPE};
 }
 
 void

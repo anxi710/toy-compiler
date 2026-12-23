@@ -27,6 +27,11 @@ SYNTAX_ERRORS = {
     "missing-expression": "fn f() { let a = ; }",
     "invalid-index": "fn f() { (1, 2).x; }",
     "large-index": "fn f() { (1, 2).2147483648; }",
+    "large-integer": "fn f() { 2147483648; }",
+    "large-parenthesized": "fn f() { -(2147483648); }",
+    "integer-underflow": "fn f() { -2147483649; }",
+    "missing-remainder": "fn f() { 1 % ; }",
+    "missing-logical": "fn f() { true && ; }",
     "missing-if-body": "fn f() { if 1 }",
     "missing-else-if-body": "fn f() { if 1 {} else if 2 }",
     "missing-while-body": "fn f() { while 1 }",
@@ -36,6 +41,41 @@ SYNTAX_ERRORS = {
 FRONTEND_CASES = {
     "duplicate-function": ("fn f() {} fn f() {}", "DuplicateFunction"),
     "duplicate-signature-change": ("fn f() {} fn f(x: i32) -> i32 { x }", "DuplicateFunction"),
+    "duplicate-before-body": ("fn f() { missing(); } fn f() {}", "DuplicateFunction"),
+    "forward": ("fn a() -> i32 { b() } fn b() -> i32 { 1 }", None),
+    "forward-aggregate": ("fn f() -> i32 { pair(3).1 } "
+                          "fn pair(n: i32) -> (i32, i32) { (n, -n) }", None),
+    "forward-argument": ("fn f() { g(1); } fn g(b: bool) {}", "ArgTypeMismatch"),
+    "forward-count": ("fn f() { g(); } fn g(b: bool) {}", "ArgMismatch"),
+    "undefined": ("fn f() { missing(); }", "UndefinedFunction"),
+    "mutual": ("fn even(n: i32) -> bool { n == 0 || odd(n - 1) } "
+               "fn odd(n: i32) -> bool { n != 0 && even(n - 1) }", None),
+    "remainder": ("fn f(x: i32) -> i32 { -2147483648 % -1 + x % 0 + 7 % x * 3 }", None),
+    "remainder-bool": ("fn f() { true % 2; }", "Non-ComputableTypes"),
+    "negate": ("fn f(x: i32, b: &i32) -> i32 { --x + -x * 2 + 2 * -x - (-x) + -*b }", None),
+    "negate-bool": ("fn f() { -true; }", "TypeMismatch"),
+    "not-int": ("fn f() { !1; }", "TypeMismatch"),
+    "not-ref": ("fn f(b: &bool) { !b; }", "TypeMismatch"),
+    "logical": ("fn f(b: &bool, x: i32) -> bool { !*b || x % 2 == 0 && !!false }", None),
+    "and-left": ("fn f() { 0 && true; }", "TypeMismatch"),
+    "and-right": ("fn f() { false && 0; }", "TypeMismatch"),
+    "or-left": ("fn f() { 1 || false; }", "TypeMismatch"),
+    "or-right": ("fn f() { true || 1; }", "TypeMismatch"),
+    "single-pipe": ("fn f() { true | false; }", "UnknownToken"),
+    "uninitialized-not": ("fn f() { let b: bool; !b; }", "UninitializedVariable"),
+    "uninitialized-and": ("fn f() { let b: bool; b && false; }", "UninitializedVariable"),
+    "uninitialized-or": ("fn f() { let b: bool; true || b; }", "UninitializedVariable"),
+    "uninitialized-before-rhs": ("fn f() { let b: bool; b && { b = true; b }; }",
+                                 "UninitializedVariable"),
+    "uninitialized-after-rhs": ("fn f(a: bool) -> bool { let b: bool; "
+                                "a || { b = true; b }; b }", "UninitializedVariable"),
+    "conditional-immutable": ("fn f(a: bool) { let b: bool; a && { b = true; b }; b = false; }",
+                              "AssignImmutable"),
+    "conditional-mutable": ("fn f(a: bool) -> bool { let mut b: bool; "
+                            "a && { b = true; b || a }; b = false; b }", None),
+    "logical-borrow": ("fn f(mut b: bool) { let p = &b; false && flip(&mut b); } "
+                       "fn flip(b: &mut bool) -> bool { *b = !*b; *b }", "BorrowConflict"),
+    "unary-borrow": ("fn f(mut x: i32) { let r = &mut x; -x; }", "BorrowConflict"),
     "bare-return": ("fn f() { return }", None),
     "missing-return-value": ("fn f() -> i32 { return }", "MissingReturnValue"),
     "unclosed-comment": ("/* unclosed", "UnterminatedBlockComment"),
@@ -84,6 +124,8 @@ def run(source, mode, error, opt="", expected=None):
         outputs = list(Path(tmp).iterdir()) if error else list(Path(tmp).glob("output.*"))
         if error:
             ok = result.returncode == 1 and not outputs and error in result.stderr
+            if error == "Error[DuplicateFunction]":
+                ok = ok and result.stderr.count("Error[") == 1
         else:
             output = Path(tmp) / ("output.ir" if mode == "--ir" else "output.s")
             ok = result.returncode == 0 and outputs == [output] and output.stat().st_size > 0
@@ -146,6 +188,8 @@ def main():
             source.write_text(code)
             for mode in ("--ir", "--asm"):
                 test(source, mode, error)
+                if not error:
+                    test(source, mode, opt="-O")
 
     print(f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['XFAIL']} xfailed")
     return int(counts["FAIL"] != 0)

@@ -29,7 +29,7 @@ bool
 binary(IROp op)
 {
   switch (op) {
-    case ADD: case SUB: case MUL: case DIV:
+    case ADD: case SUB: case MUL: case DIV: case REM:
     case EQ: case NEQ: case GT: case GEQ: case LT: case LEQ:
       return true;
     default:
@@ -125,13 +125,14 @@ simplify(const IRQuad &quad)
     return nullptr;
   }
   if (a && b) {
-    // Wrap like addw/subw/mulw. Widen before divw to allow INT32_MIN / -1.
+    // Widen before / and % so INT32_MIN and -1 cannot overflow.
     uint32_t x = *a, y = *b;
     switch (quad.op) {
       case ADD: return constant(dst, int32_t(x + y));
       case SUB: return constant(dst, int32_t(x - y));
       case MUL: return constant(dst, int32_t(x * y));
       case DIV: return constant(dst, *b == 0 ? -1 : int32_t(int64_t(*a) / *b));
+      case REM: return constant(dst, *b == 0 ? *a : int32_t(int64_t(*a) % *b));
       default: break;
     }
   }
@@ -151,6 +152,10 @@ simplify(const IRQuad &quad)
       break;
     case DIV:
       if (b == 1) return lhs;
+      break;
+    case REM:
+      if (b == 0) return lhs;
+      if (a == 0 || b == 1 || b == -1 || lhs == rhs) return constant(dst, 0);
       break;
     default: break;
   }

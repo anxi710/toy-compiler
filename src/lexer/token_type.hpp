@@ -45,8 +45,12 @@ namespace lex {
   _(ASSIGN)     \
   _(MINUS)      \
   _(AMP)        \
+  _(ANDAND)     \
+  _(OROR)       \
+  _(BANG)       \
   _(MUL)        \
   _(DIV)        \
+  _(PERCENT)    \
   _(GT)         \
   _(LT)         \
   _(DOT)        \

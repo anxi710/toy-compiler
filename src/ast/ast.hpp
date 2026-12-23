@@ -252,7 +252,25 @@ enum class AriOper : std::uint8_t {
   ADD, // +
   SUB, // -
   MUL, // *
-  DIV  // /
+  DIV, // /
+  REM  // %
+};
+
+struct LogicalExpr : Expr, CRTPVisitable<LogicalExpr> {
+  enum class Op { AND, OR } op;
+  ExprPtr lhs, rhs;
+
+  LogicalExpr(ExprPtr lhs, Op op, ExprPtr rhs)
+    : op(op), lhs(std::move(lhs)), rhs(std::move(rhs)) {}
+  void accept(OOPVisitor &visitor) final { visitor.visit(*this); }
+};
+
+struct UnaryExpr : Expr, CRTPVisitable<UnaryExpr> {
+  enum class Op { NEG, NOT } op;
+  ExprPtr operand;
+
+  UnaryExpr(Op op, ExprPtr operand) : op(op), operand(std::move(operand)) {}
+  void accept(OOPVisitor &visitor) final { visitor.visit(*this); }
 };
 
 // Comparison Expression

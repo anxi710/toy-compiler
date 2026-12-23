@@ -45,7 +45,7 @@ IRQuad::str() const
 {
   switch (op) {
     case IROp::ADD: case IROp::SUB:
-    case IROp::MUL: case IROp::DIV:
+    case IROp::MUL: case IROp::DIV: case IROp::REM:
     case IROp::EQ:  case IROp::NEQ:
     case IROp::GT:  case IROp::GEQ:
     case IROp::LT:  case IROp::LEQ:

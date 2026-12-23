@@ -9,7 +9,7 @@
 namespace sem {
 
 bool
-SemanticContext::enterFunc(const std::string &name, util::Position pos) {
+SemanticContext::declareFunc(const std::string &name, util::Position pos) {
   auto func = std::make_shared<sym::Function>();
   // 注意：形参列表和返回类型此时还未设置！
   func->pos = pos;
@@ -19,9 +19,51 @@ SemanticContext::enterFunc(const std::string &name, util::Position pos) {
     return false;
   }
   curfunc = std::move(func);
+  return true;
+}
+
+void
+SemanticContext::enterFunc(const std::string &name)
+{
+  curfunc = lookupFunc(name).value();
+  maybeAssigned.clear();
   symtab.enterScope(name, true);
+  for (const auto &arg : curfunc->argv) {
+    symtab.declareVal(arg->name, arg);
+  }
   scopenum = 0;
   scopestack.emplace_back(Scope::Kind::FUNC, name);
+}
+
+void
+SemanticContext::enterLogicalRhs()
+{
+  conditionalInits.emplace_back();
+}
+
+void
+SemanticContext::exitLogicalRhs()
+{
+  // The RHS may be skipped, but a write there still counts for immutable bindings.
+  for (const auto &value : conditionalInits.back()) {
+    value->init = false;
+    if (!value->mut) {
+      maybeAssigned.insert(value);
+    }
+  }
+  conditionalInits.pop_back();
+}
+
+bool
+SemanticContext::recordAssignment(const sym::ValuePtr &value)
+{
+  if (!value->mut && (value->init || maybeAssigned.contains(value))) {
+    return false;
+  }
+  if (!value->init && !conditionalInits.empty()) {
+    conditionalInits.back().push_back(value);
+  }
+  value->init = true;
   return true;
 }
 
@@ -111,7 +153,6 @@ SemanticContext::declareArg(const std::string &name, bool mut,
   arg->init   = true;
   arg->type   = std::move(type);
 
-  symtab.declareVal(name, arg);
   curfunc->argv.push_back(arg);
 }
 

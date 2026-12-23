@@ -218,6 +218,13 @@ private:
       value(elem, destination);
     }
   }
+  void visit(ast::UnaryExpr &expr) override {
+    value(expr.operand, depth);
+  }
+  void visit(ast::LogicalExpr &expr) override {
+    value(expr.lhs, depth);
+    value(expr.rhs, depth);
+  }
   void visit(ast::AriExpr &expr) override {
     value(expr.lhs, depth);
     value(expr.rhs, depth);
