@@ -6,6 +6,7 @@
 
 #include "preproc.hpp"
 #include "ir_quad.hpp"
+#include "ir_opt.hpp"
 #include "compiler.hpp"
 #include "code_generate.hpp"
 
@@ -62,10 +63,10 @@ finishOutput(std::ofstream &out, const std::string &filename)
  * @param file 输出文件名（不带后缀）
  */
 bool
-Compiler::generateIR(const std::string &file, bool print)
+Compiler::generateIR(const std::string &file, bool print, bool optimize)
 {
   // 一遍扫描、语法制导地生成中间代码
-  if (!reporter->hasErrs()) {
+  if (!ast_root && !reporter->hasErrs()) {
     ast_root = parser->parseProgram();
   }
   if (reporter->hasErrs()) {
@@ -84,6 +85,11 @@ Compiler::generateIR(const std::string &file, bool print)
     return false;
   }
 #endif
+
+  if (optimize && !optimized) {
+    ir::optimize(*ast_root);
+    optimized = true;
+  }
 
   if (!print) {
     return true;
@@ -106,9 +112,10 @@ Compiler::generateIR(const std::string &file, bool print)
 }
 
 bool
-Compiler::generateAssemble(const std::string &file)
+Compiler::generateAssemble(const std::string &file, bool optimize)
 {
-  if ((!ast_root && !generateIR(file, false)) || reporter->hasErrs()) {
+  bool needIR = !ast_root || (optimize && !optimized);
+  if ((needIR && !generateIR(file, false, optimize)) || reporter->hasErrs()) {
     return false;
   }
 
