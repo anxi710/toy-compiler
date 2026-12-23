@@ -1,51 +1,43 @@
-# riscv64-unknown-elf- or riscv64-linux-gnu-
-# perhaps in /opt/riscv/bin
-# TOOLPREFIX =
-
-# Try to infer the correct TOOLPREFIX if not set
-ifndef TOOLPREFIX
-TOOLPREFIX := $(shell if riscv64-unknown-elf-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
-	then echo 'riscv64-unknown-elf-'; \
-	elif riscv64-linux-gnu-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
-	then echo 'riscv64-linux-gnu-'; \
-	elif riscv64-unknown-linux-gnu-objdump -i 2>&1 | grep 'elf64-big' >/dev/null 2>&1; \
-	then echo 'riscv64-unknown-linux-gnu-'; \
-	else echo "***" 1>&2; \
-	echo "*** Error: Couldn't find a riscv64 version of GCC/binutils." 1>&2; \
-	echo "*** To turn off this error, run 'gmake TOOLPREFIX= ...'." 1>&2; \
-	echo "***" 1>&2; exit 1; fi)
-endif
-
-# Compilers and flags
+TOOLPREFIX ?= $(if $(shell command -v riscv64-linux-gnu-gcc),riscv64-linux-gnu-,riscv64-unknown-linux-gnu-)
 CC := $(TOOLPREFIX)gcc
 CFLAGS := -static -ggdb
-
-# QEMU
-QEMU = qemu-riscv64
-
-# try to generate a unique GDB port
+QEMU := qemu-riscv64
 GDBPORT = $(shell expr `id -u` % 5000 + 25000)
-QEMUGDB = -g $(GDBPORT)
 
+SRC ?= $(or $(wildcard output.s),all_in_one.s)
+EXE := $(SRC:.s=.elf)
+EXPECTED ?= 20
 
-SRC ?= output.s
-MAIN := main.c
-EXE := $(patsubst %.s, %.elf, $(SRC))
-
-.PHONY: clean
-
-elf: $(MAIN) $(SRC)
-	@echo "[+] Building $(EXE) with $(CC)..."
-	@$(CC) $(CFLAGS) $(MAIN) $(SRC) -o $(EXE)
+.PHONY: qemu qemu-gdb elf clean
 
 qemu: $(EXE)
-	@echo "[*] Running $(EXE) via QEMU..."
-	-@$(QEMU) $(EXE)
+	@status=0; $(QEMU) $< || status=$$?; \
+	echo "QEMU exit status = $$status"; \
+	test "$$status" -eq "$(EXPECTED)"
 
 qemu-gdb: $(EXE)
 	@echo "[*] Starting QEMU with GDB on port $(GDBPORT)..."
-	@$(QEMU) $(QEMUGDB) $(EXE)
+	$(QEMU) -g $(GDBPORT) $<
+
+elf: $(EXE)
+
+# Some cross compilers ship without a static C library.
+ifneq ($(wildcard $(shell $(CC) $(CFLAGS) -print-file-name=libc.a 2>/dev/null)),)
+$(EXE): main.c $(SRC)
+	$(CC) $(CFLAGS) $^ -o $@
+else
+$(EXE): start.o $(SRC:.s=.o)
+	ld.lld -m elf64lriscv -o $@ $^
+
+%.o: %.s
+	llvm-mc -triple=riscv64 -mattr=+m -filetype=obj $< -o $@
+endif
+
+all_in_one.s: ../test/all_in_one.rs ../build/toy_compiler
+	../build/toy_compiler --asm -i $< -o all_in_one
+
+../build/toy_compiler:
+	$(MAKE) -C .. all
 
 clean:
-	@echo "[*] Cleaning..."
-	@rm -f *.elf
+	rm -f *.elf start.o output.o all_in_one.o all_in_one.s symbol.txt

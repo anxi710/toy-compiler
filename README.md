@@ -1,6 +1,6 @@
 # Toy Compiler
 
-[![Continuous Integration](https://github.com/anxi710/toy_compiler/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/anxi710/toy_compiler/actions/workflows/c-cpp.yml) [![C++ Version](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](https://en.cppreference.com/w/cpp/26.html) ![clang++ 23.1.8](https://img.shields.io/badge/clang++-23.1.8-brightgreen?logo=llvm)
+[![Continuous Integration](https://github.com/anxi710/toy-compiler/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/anxi710/toy-compiler/actions/workflows/c-cpp.yml) [![C++ Version](https://img.shields.io/badge/C%2B%2B-26-blue.svg)](https://en.cppreference.com/w/cpp/26.html) ![clang++ 23.1.8](https://img.shields.io/badge/clang++-23.1.8-brightgreen?logo=llvm)
 
 > This is a rust-like compiler implemented in c++.
 >
@@ -30,6 +30,8 @@ make test-rv64
 ```
 
 `make test` 使用 Python 3 检查退出码、错误诊断、IR 和汇编输出，并比较优化选项的结果。它不执行汇编，无需 RISC-V 工具链。
+
+`make test-asan` 在 `build/asan` 中单独构建编译器，启用 AddressSanitizer、泄漏检测和 UndefinedBehaviorSanitizer，然后运行同一组测试。
 
 `make test-rv64` 分别执行默认和 `-O` 生成的代码，检查返回值、聚合缓冲区和寄存器保存情况。汇编优先使用 `llvm-mc`，也可通过 `ctypes` 调用 `libLLVM`。链接优先使用 `ld.lld`，也可使用 `rust-lld`。默认运行所有可用的模拟器（Python 包 `unicorn` 和 `qemu-riscv64`），其中 Unicorn 还检查数组越界的 `ebreak` 陷阱。
 
@@ -89,6 +91,8 @@ main()
 
 生成的 `RV64IM` 汇编代码可以使用 `riscv64-linux-gnu-gcc` 与上述 `C` 代码编译链接为一个可执行程序，并且在 `QEMU` 模拟的 `RISC-V 64` 机器上正常运行。这说明生成的汇编代码遵守了基本的栈对齐、寄存器保存、返回值放置等函数调用约定。
 
+`make -C riscv-asm` 优先运行已有的 `riscv-asm/output.s`。若该文件不存在，则编译 `test/all_in_one.rs` 并用 `qemu-riscv64` 检查 `main0()` 的退出码是否为 20。缺少交叉 GCC 或静态库 `libc.a` 时，脚本使用 `llvm-mc` 和 `ld.lld` 构建无需 C 库的程序。可用 `SRC=文件名.s` 和 `EXPECTED=退出码` 指定其他输入和预期结果。
+
 ## 文件组织说明
 
 ```shell
@@ -106,6 +110,7 @@ main()
 ├── report       # 设计报告
 ├── riscv-asm
 │   ├── main.c   # 调用生成的汇编中的函数，并打印返回值
+│   ├── start.s  # 无需 C 库的入口
 │   └── Makefile # ELF 构建和 QEMU 启动脚本
 ├── scripts
 │   ├── run_tests.py # 编译器回归测试
