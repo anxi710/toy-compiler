@@ -33,6 +33,7 @@
  * for constructs such as function arguments, block expressions, and control flow.
  */
 #include <charconv>
+#include <experimental/scope>
 
 #include "panic.hpp"
 #include "parser.hpp"
@@ -41,7 +42,10 @@ using namespace lex;
 
 namespace par {
 
+using std::experimental::scope_exit;
+
 struct ParseError {};
+struct LexError {};
 
 /**
  * @brief  获取下一个 token
@@ -55,7 +59,7 @@ Parser::nextToken()
   if (auto token = lexer.nextToken(); token.has_value()) {
     return token.value();
   }
-  throw ParseError{};
+  throw LexError{};
 }
 
 /**
@@ -162,6 +166,24 @@ Parser::parseInt()
   return value;
 }
 
+void
+Parser::synchronizeStmt()
+{
+  // Leave the closing brace for the block and a new function for the item pass.
+  while (!check(TokenType::END) && !check(TokenType::RBRACE) && !check(TokenType::FN)) {
+    if (match(TokenType::SEMICOLON)) return;
+    advance();
+  }
+}
+
+void
+Parser::synchronizeItem()
+{
+  while (!check(TokenType::END) && !check(TokenType::FN)) {
+    advance();
+  }
+}
+
 /**
  * @brief  解析输入程序
  * @return 解析到的 ast::Prog 结点指针
@@ -179,24 +201,24 @@ Parser::parseProgram() try
     util::Position body;
   };
   std::vector<PendingFunction> functions;
-  while (check(TokenType::FN)) {
-    auto pos = cur.pos;
-    auto header = parseFuncHeaderDecl();
-    functions.push_back({pos, header, cur.pos});
-    consume(TokenType::LBRACE, "Expect '{'");
-    int depth = 1;
-    while (depth) {
-      if (check(TokenType::END)) {
-        unexpected("Expect '}'");
+  while (!check(TokenType::END)) {
+    try {
+      auto pos = cur.pos;
+      auto header = parseFuncHeaderDecl();
+      if (!header) return nullptr; // duplicate definition
+      auto body = cur.pos;
+      consume(TokenType::LBRACE, "Expect '{'");
+      functions.push_back({pos, header, body});
+      // A missing closing brace is diagnosed when parsing this body below.
+      int depth = 1;
+      while (depth && !check(TokenType::END) && !check(TokenType::FN)) {
+        if (check(TokenType::LBRACE)) ++depth;
+        if (check(TokenType::RBRACE)) --depth;
+        advance();
       }
-      if (check(TokenType::LBRACE)) ++depth;
-      if (check(TokenType::RBRACE)) --depth;
-      advance();
+    } catch (const ParseError &) {
+      synchronizeItem();
     }
-  }
-
-  if (!check(TokenType::END)) {
-    unexpected("Expect 'fn'");
   }
 
   std::vector<ast::DeclPtr> decls;
@@ -205,19 +227,22 @@ Parser::parseProgram() try
     la.reset();
     advance();
     builder.ctx->enterFunc(header->name);
-    auto func = std::make_shared<ast::FuncDecl>(header, parseStmtBlockExpr());
-    func->pos = pos;
-    builder.build(*func);
-    builder.ctx->exitScope();
-    decls.push_back(func);
+    scope_exit leave([this] { builder.ctx->exitScope(); });
+    try {
+      auto func = std::make_shared<ast::FuncDecl>(header, parseStmtBlockExpr());
+      func->pos = pos;
+      builder.build(*func);
+      decls.push_back(func);
+    } catch (const ParseError &) {
+      synchronizeItem();
+    }
   }
 
   // 检查 Prog 的语义、拼接各函数的中间代码
   auto prog = std::make_shared<ast::Prog>(decls);
   builder.build(*prog);
   return prog;
-} catch (const ParseError &) {
-  // 语法错误后不再向语义分析器传递不完整的结点
+} catch (const LexError &) {
   return nullptr;
 }
 
@@ -269,15 +294,6 @@ Parser::parseFuncHeaderDecl()
 
   auto [funcname, declpos] = parseID();
 
-  if (!builder.ctx->declareFunc(funcname, declpos)) {
-    reporter.report(
-      err::SemErrType::DUPLICATE_FUNC,
-      std::format("函数 '{}' 已定义", funcname),
-      declpos, "global"
-    );
-    throw ParseError{};
-  }
-
   consume(TokenType::LPAREN, "Expect '('");
 
   // (arg)? (, arg)*
@@ -311,6 +327,19 @@ Parser::parseFuncHeaderDecl()
     rettype = parseType();
   }
 
+  // Publish only complete signatures. A later body may call this function.
+  if (!builder.ctx->declareFunc(funcname, declpos)) {
+    reporter.report(
+      err::SemErrType::DUPLICATE_FUNC,
+      std::format("函数 '{}' 已定义", funcname),
+      declpos, "global"
+    );
+    return nullptr;
+  }
+
+  for (auto &arg : argv) {
+    builder.build(*arg);
+  }
   auto funcheaderdecl =
     std::make_shared<ast::FuncHeaderDecl>(funcname, argv, rettype);
   funcheaderdecl->pos = declpos;
@@ -334,7 +363,6 @@ Parser::parseArg()
 
   auto arg = std::make_shared<ast::Arg>(varmutable, id, vartype);
   arg->pos = declpos;
-  builder.build(*arg);
   return arg;
 }
 
@@ -442,8 +470,12 @@ Parser::parseStmtBlockExpr()
 
   // (stmt)*
   std::vector<ast::StmtPtr> stmts;
-  while (!check(TokenType::RBRACE) && !check(TokenType::END)) {
-    stmts.push_back(parseStmt());
+  while (!check(TokenType::RBRACE) && !check(TokenType::END) && !check(TokenType::FN)) {
+    try {
+      stmts.push_back(parseStmt());
+    } catch (const ParseError &) {
+      synchronizeStmt();
+    }
   }
 
   consume(TokenType::RBRACE, "Expect '}'");
@@ -592,9 +624,9 @@ Parser::parseExpr()
     case TokenType::LBRACE: {
       // StmtBlocKExpr -> { (Stmt)* }
       builder.ctx->enterBlockExpr();
+      scope_exit leave([this] { builder.ctx->exitScope(); });
       auto expr = parseStmtBlockExpr();
       expr->is_ctlflow = true;
-      builder.ctx->exitScope();
       return expr;
     }
     case TokenType::ID:
@@ -799,9 +831,11 @@ Parser::parseLogicalExpr(ast::LogicalExpr::Op op)
   while (check(op == Op::OR ? TokenType::OROR : TokenType::ANDAND)) {
     auto pos = cur.pos;
     advance();
-    builder.ctx->enterLogicalRhs();
-    auto rhs = operand();
-    builder.ctx->exitLogicalRhs();
+    auto rhs = [&] {
+      builder.ctx->enterLogicalRhs();
+      scope_exit leave([this] { builder.ctx->exitLogicalRhs(); });
+      return operand();
+    }();
     auto expr = std::make_shared<ast::LogicalExpr>(lhs, op, rhs);
     expr->pos = pos;
     builder.build(*expr);
@@ -1135,6 +1169,14 @@ Parser::parseCallExpr()
   return cexpr;
 }
 
+// Branch symbols are local to the body. Keep its control-flow context for IR.
+ast::StmtBlockExprPtr
+Parser::parseBranchBody()
+{
+  scope_exit leave([this] { builder.ctx->exitSymtabScope(); });
+  return parseStmtBlockExpr();
+}
+
 ast::IfExprPtr
 Parser::parseIfExpr()
 {
@@ -1146,12 +1188,12 @@ Parser::parseIfExpr()
   ast::ExprPtr cond = parseExpr();
 
   builder.ctx->enterIf();
+  scope_exit leave([this] { builder.ctx->exitCtxScope(); });
 
-  auto body = parseStmtBlockExpr();
+  auto body = parseBranchBody();
   if (body->type.type != type::TypeFactory::UNIT_TYPE) {
     builder.ctx->setCurCtxSymbol(builder.ctx->produceTemp(pos, body->type.type));
   }
-  builder.ctx->exitSymtabScope();
 
   // ElseClause -> else if Expr StmtBlockExpr ElseClause
   //             | else StmtBlockExpr
@@ -1170,9 +1212,6 @@ Parser::parseIfExpr()
   iexpr->symbol = builder.ctx->getCurScope().val.value_or(nullptr);
   iexpr->pos = pos;
   builder.build(*iexpr);
-
-  builder.ctx->exitCtxScope();
-
   return iexpr;
 }
 
@@ -1191,13 +1230,12 @@ Parser::parseElseClause()
   }
 
   builder.ctx->enterElse();
-  auto body = parseStmtBlockExpr();
-  builder.ctx->exitSymtabScope();
+  scope_exit leave([this] { builder.ctx->exitCtxScope(); });
+  auto body = parseBranchBody();
 
   auto else_clause = std::make_shared<ast::ElseClause>(cond, body);
   else_clause->pos = pos;
   builder.build(*else_clause);
-  builder.ctx->exitCtxScope();
   return else_clause;
 }
 
@@ -1212,6 +1250,7 @@ Parser::parseWhileLoopExpr()
   ast::ExprPtr cond = parseExpr();
 
   builder.ctx->enterWhile();
+  scope_exit leave([this] { builder.ctx->exitScope(); });
 
   auto body = parseStmtBlockExpr();
 
@@ -1219,7 +1258,6 @@ Parser::parseWhileLoopExpr()
   while_loop->is_ctlflow = true;
   while_loop->pos = pos;
   builder.build(*while_loop);
-  builder.ctx->exitScope();
   return while_loop;
 }
 
@@ -1240,6 +1278,7 @@ Parser::parseForLoopExpr()
 
   // Resolve the iterable before introducing a potentially shadowing binding.
   builder.ctx->enterFor();
+  scope_exit leave([this] { builder.ctx->exitScope(); });
   auto elemtype = !end && type::TypeFactory::isArray(first->type.type)
     ? first->type.type->getElemType() : type::TypeFactory::INT_TYPE;
   auto var = builder.ctx->declareVar(name, mut, true, elemtype, varpos);
@@ -1266,7 +1305,6 @@ Parser::parseForLoopExpr()
   for_loop->pos = declpos;
 
   builder.build(*for_loop);
-  builder.ctx->exitScope();
   return for_loop;
 }
 
@@ -1279,13 +1317,13 @@ Parser::parseLoopExpr()
   consume(TokenType::LOOP, "Expect 'loop'");
 
   builder.ctx->enterLoop();
+  scope_exit leave([this] { builder.ctx->exitScope(); });
   auto body = parseStmtBlockExpr();
 
   auto loopexpr = std::make_shared<ast::LoopExpr>(body);
   loopexpr->is_ctlflow = true;
   loopexpr->pos = declpos;
   builder.build(*loopexpr);
-  builder.ctx->exitScope();
   return loopexpr;
 }
 

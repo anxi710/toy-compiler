@@ -8,7 +8,7 @@
 namespace sem {
 namespace {
 
-// Copying a mutable reference, even inside an aggregate, reborrows it exclusively.
+// The strongest permission carried by a value, including its elements.
 type::RefKind
 containedRef(const type::TypePtr &type)
 {
@@ -39,14 +39,20 @@ class BorrowChecker : public ast::BaseVisitor {
     sym::ValuePtr root;
     int end;
     bool exclusive;
+    sym::ValuePtr borrower;
   };
 
   struct Binding {
     int depth;
     int contents;
   };
+  SemanticContext &ctx;
   err::ErrReporter &reporter;
+  std::unordered_map<sym::ValuePtr, size_t> &uses;
+  sym::ValuePtr borrower;
+  const ast::Expr *temporaryArg = nullptr;
   const std::string &function;
+  type::TypePtr expected;
   std::vector<Loan> loans;
   std::unordered_map<sym::ValuePtr, Binding> locals;
   std::unordered_map<sym::ValuePtr, int> localTargets;
@@ -59,8 +65,10 @@ class BorrowChecker : public ast::BaseVisitor {
   bool indirect = false;
 
 public:
-  BorrowChecker(err::ErrReporter &reporter, const std::string &function)
-    : reporter(reporter), function(function) {}
+  BorrowChecker(SemanticContext &ctx, err::ErrReporter &reporter, decltype(uses) uses,
+                const std::string &function)
+    : ctx(ctx), reporter(reporter), uses(uses), function(function),
+      expected(ctx.getCurFuncType()) {}
 
 private:
   void leaveScope() {
@@ -68,7 +76,9 @@ private:
     --depth;
   }
 
-  void evaluate(const ast::ExprPtr &expr, int end, Access mode, bool deref = false) {
+  void evaluate(const ast::ExprPtr &expr, int end, Access mode, bool deref = false,
+                type::TypePtr target = nullptr) {
+    auto oldType = std::exchange(expected, target ? target : expr->type.type);
     auto oldEnd = std::exchange(destination, end);
     auto oldMode = std::exchange(access, mode);
     auto oldIndirect = std::exchange(indirect, deref);
@@ -76,28 +86,44 @@ private:
     indirect = oldIndirect;
     access = oldMode;
     destination = oldEnd;
+    expected = oldType;
   }
 
-  void value(const ast::ExprPtr &expr, int end) {
+  void value(const ast::ExprPtr &expr, int end, type::TypePtr target = nullptr,
+             sym::ValuePtr owner = nullptr) {
+    // Only the reference produced by this initializer belongs to its binding.
+    // Nested expressions (indices, call arguments, etc.) have their own loans.
+    auto saved = std::exchange(borrower, owner);
     switch (containedRef(expr->type.type)) {
       case type::RefKind::NORMAL:
         evaluate(expr, depth, Access::READ);
         break;
       case type::RefKind::IMMUTABLE:
-        evaluate(expr, end, Access::COPY);
+        evaluate(expr, end, Access::COPY, false, target);
         break;
       case type::RefKind::MUTABLE:
+        if (target && containedRef(target) == type::RefKind::IMMUTABLE) {
+          evaluate(expr, end, Access::SHARED, true, target);
+          break;
+        }
         if (expr->place == ast::Expr::Place::SHARED) {
           reporter.report(err::SemErrType::BORROW_IMMUTABLE,
             "无法从共享引用中取出可变引用", expr->pos, function);
         }
-        evaluate(expr, end, Access::EXCLUSIVE, true);
+        evaluate(expr, end, Access::EXCLUSIVE, true, target);
         break;
     }
+    borrower = saved;
   }
 
   void visit(ast::Variable &var) override {
     auto root = std::static_pointer_cast<sym::Variable>(var.symbol);
+    // A copied or escaping reference leaves a use outstanding. A tracked
+    // reborrow consumes its parent's use only when the child loan ends.
+    if ((indirect && (access == Access::READ || access == Access::WRITE))
+        || temporaryArg == &var) {
+      --uses.at(root);
+    }
     bool exclusive = access == Access::EXCLUSIVE;
     for (const auto &loan : loans) {
       if (loan.root == root && (loan.exclusive || exclusive || access == Access::WRITE)) {
@@ -123,7 +149,7 @@ private:
       reporter.report(err::SemErrType::DANGLING_REF,
         std::format("变量 '{}' 的引用超出其作用域", root->name), var.pos, root->scopename);
     } else if (access != Access::COPY) {
-      loans.emplace_back(root, destination, exclusive);
+      loans.emplace_back(root, destination, exclusive, borrower);
     }
   }
 
@@ -146,10 +172,12 @@ private:
   }
 
   void visit(ast::ArrAcc &expr) override {
-    expr.base->accept(*this);
+    evaluate(expr.base, destination, access, indirect);
     value(expr.idx, depth);
   }
-  void visit(ast::TupAcc &expr) override { expr.base->accept(*this); }
+  void visit(ast::TupAcc &expr) override {
+    evaluate(expr.base, destination, access, indirect);
+  }
   void visit(ast::BracketExpr &expr) override {
     if (expr.expr) {
       (*expr.expr)->accept(*this);
@@ -159,14 +187,18 @@ private:
   void visit(ast::AssignExpr &expr) override {
     auto saved = std::exchange(writeDepth, -1);
     evaluate(expr.lval, depth, Access::WRITE);
-    value(expr.rval, writeDepth);
+    value(expr.rval, writeDepth, expr.lval->type.type);
     writeDepth = saved;
   }
   void visit(ast::VarDeclStmt &stmt) override {
     auto &binding = locals[stmt.binding] = {depth, depth};
     if (auto init = stmt.rval.value_or(nullptr)) {
       auto saved = std::exchange(origin, 0);
-      value(init, depth);
+      const auto &type = stmt.binding->type;
+      // Keep unused loans and references to other references lexical.
+      bool tracked = uses.contains(stmt.binding) && type->kind == type::TypeKind::REF
+        && containedRef(type->getElemType()) == type::RefKind::NORMAL;
+      value(init, depth, type, tracked ? stmt.binding : nullptr);
       if (!stmt.mut) {
         // An immutable alias can forward a parameter to the caller.
         if (depth == 1) {
@@ -183,15 +215,25 @@ private:
     ++depth;
     for (auto &stmt : block.stmts) {
       stmt->accept(*this);
+      // Retire children before parents, never partway through an outer loan's
+      // branch or loop. A later access in the same statement still conflicts.
+      for (size_t i = loans.size(); i > 0; --i) {
+        const auto &loan = loans[i - 1];
+        if (loan.end == depth && loan.borrower && uses.at(loan.borrower) == 0) {
+          --uses.at(loan.root);
+          loans.erase(loans.begin() + (i - 1));
+        }
+      }
     }
     leaveScope();
   }
   void visit(ast::ExprStmt &stmt) override {
-    value(stmt.expr, stmt.is_last ? destination : depth);
+    bool result = stmt.is_last && !stmt.unreachable;
+    value(stmt.expr, result ? destination : depth, result ? expected : nullptr);
   }
   void visit(ast::RetExpr &expr) override {
     if (expr.retval) {
-      value(*expr.retval, 0);
+      value(*expr.retval, 0, ctx.getCurFuncType());
     }
   }
   void visit(ast::BreakExpr &expr) override {
@@ -203,19 +245,22 @@ private:
     // Only reference-bearing results can keep an argument borrowed past the call.
     ++depth;
     int end = containedRef(expr.type.type) == type::RefKind::NORMAL ? depth : destination;
-    for (auto &arg : expr.argv) {
-      value(arg, end);
+    const auto &params = ctx.lookupFunc(expr.callee).value()->argv;
+    for (size_t i = 0; i < expr.argv.size(); ++i) {
+      auto saved = std::exchange(temporaryArg, end == depth ? expr.argv[i].get() : nullptr);
+      value(expr.argv[i], end, params[i]->type);
+      temporaryArg = saved;
     }
     leaveScope();
   }
   void visit(ast::ArrElems &expr) override {
     for (auto &elem : expr.elems) {
-      value(elem, destination);
+      value(elem, destination, expected->getElemType());
     }
   }
   void visit(ast::TupElems &expr) override {
-    for (auto &elem : expr.elems) {
-      value(elem, destination);
+    for (size_t i = 0; i < expr.elems.size(); ++i) {
+      value(expr.elems[i], destination, expected->getElemType(i));
     }
   }
   void visit(ast::UnaryExpr &expr) override {
@@ -238,14 +283,14 @@ private:
     // Branches are exclusive. Keep every escaping loan after the join.
     auto before = loans.size();
     std::vector<Loan> escaped;
-    value(expr.body, destination);
+    value(expr.body, destination, expected);
     for (auto &clause : expr.elses) {
       escaped.insert(escaped.end(), loans.begin() + before, loans.end());
       loans.resize(before);
       if (clause->cond) {
         value(*clause->cond, depth);
       }
-      value(clause->body, destination);
+      value(clause->body, destination, expected);
     }
     loans.append_range(escaped);
   }
@@ -277,7 +322,7 @@ private:
 void
 SemanticChecker::checkBorrows(ast::FuncDecl &func)
 {
-  BorrowChecker checker(reporter, func.header->name);
+  BorrowChecker checker(ctx, reporter, uses, func.header->name);
   func.body->accept(checker);
 }
 

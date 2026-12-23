@@ -68,6 +68,8 @@ private:
   bool checkAhead(lex::TokenType type);
   [[noreturn]] void unexpected(const std::string &msg);
   void consume(lex::TokenType type, const std::string &msg);
+  void synchronizeStmt();
+  void synchronizeItem();
   int parseInt();
 
   auto parseID() -> std::pair<std::string, util::Position>;
@@ -76,6 +78,7 @@ private:
   auto parseArg() -> ast::ArgPtr;
   auto parseType() -> ast::Type;
   auto parseStmtBlockExpr() -> ast::StmtBlockExprPtr;
+  auto parseBranchBody() -> ast::StmtBlockExprPtr;
   auto parseStmt() -> ast::StmtPtr;
   auto parseVarDeclStmt() -> ast::VarDeclStmtPtr;
   auto parseExprStmt() -> ast::ExprStmtPtr;

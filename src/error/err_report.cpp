@@ -13,7 +13,7 @@ static inline constexpr std::string BOLD   = "\033[1m";
 static inline constexpr std::string RESET  = "\033[0m";
 static inline constexpr std::string RED    = "\033[1;31m";
 static inline constexpr std::string BLUE   = "\033[1;34m";
-// static inline constexpr std::string YELLOW = "\033[1;33m";
+static inline constexpr std::string YELLOW = "\033[1;33m";
 
 /**
  * @brief 打印指定位置处的源代码
@@ -227,12 +227,24 @@ ErrReporter::report(SemErrType type, const std::string &msg,
   errs.push_back(semerr);
 }
 
-/**
- * @brief 打印错误
- */
 void
-ErrReporter::displayErrs() const
+ErrReporter::warn(WarningType type, const std::string &msg, util::Position pos)
 {
+  warnings.emplace_back(type, msg, pos);
+}
+
+void
+ErrReporter::displayDiagnostics() const
+{
+  for (const auto &warning : warnings) {
+    auto name = warning.type == WarningType::UNREACHABLE_CODE
+      ? "UnreachableCode" : "UnusedVariable";
+    std::println(stderr, "{}Warning[{}]{}: {}", YELLOW, name, RESET, warning.msg);
+    std::println(stderr, "{}  --> {}{}", BLUE, RESET, warning.pos + util::Position{1, 1});
+    displaySrc(warning.pos);
+  }
+  if (!hasErrs()) return;
+
   for (const auto &err : errs) {
     err->display(*this);
   }

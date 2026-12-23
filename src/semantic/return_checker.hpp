@@ -15,6 +15,7 @@ public:
   void visit(ast::ExprStmt &estmt) override;
   void visit(ast::RetExpr &rexpr) override;
   void visit(ast::BreakExpr &bexpr) override;
+  void visit(ast::ContinueExpr &) override { jumps = true; }
   void visit(ast::AssignExpr &aexpr) override;
   void visit(ast::BracketExpr &bexpr) override;
   void visit(ast::UnaryExpr &expr) override { expr.operand->accept(*this); }
@@ -28,6 +29,10 @@ public:
 
 public:
   bool has_ret = false;
+  bool may_break = false;
+
+private:
+  bool jumps = false; // break or continue ends this path only inside the loop
 };
 
 } // namespace sem
