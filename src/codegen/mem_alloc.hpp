@@ -12,6 +12,8 @@ bool isAggregate(const type::TypePtr &type);
 int layoutAlign(const type::TypePtr &type);
 int fieldOffset(const type::TypePtr &tuple, int index);
 int layoutSize(const type::TypePtr &type);
+bool byReference(const type::TypePtr &type);
+int argumentSlots(const sym::ValuePtr &value);
 int getConstantVal(const sym::ValuePtr &val);
 
 class MemAllocator {
@@ -27,15 +29,18 @@ public:
   void moveTo(Register dst, const sym::ValuePtr &val);
   void allocArgv(const sym::Function &func);
   void prepareParam(const std::vector<ir::Operand> &params, const sym::ValuePtr &result);
+  void receiveResult(const sym::ValuePtr &result);
   void returnAggregate(const sym::ValuePtr &value);
 
   void address(Register dst, const sym::ValuePtr &value, int offset = 0);
-  void load(const sym::ValuePtr &dst); // Read from the address in t1.
+  void load(const sym::ValuePtr &dst, Register base = Register::T1);
+  void loadLocal(const sym::ValuePtr &dst, const sym::ValuePtr &base, int offset);
   void store(const sym::ValuePtr &dst, const sym::ValuePtr &src, int offset = 0);
-  void storeThrough(const sym::ValuePtr &src); // Write to the address in t0.
+  void storeThrough(const sym::ValuePtr &src, Register base = Register::T0);
   bool indirect(const sym::ValuePtr &value) const;
 
 private:
+  void aggregateSlot(const sym::ValuePtr &value, int part, Register reg, bool store);
   void copy(const type::TypePtr &type);
   std::ostream &out;
   StackAllocator &stackalloc;

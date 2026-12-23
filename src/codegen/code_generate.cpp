@@ -1,5 +1,8 @@
+#include <bit>
 #include <print>
+#include <ranges>
 #include <stdexcept>
+#include <unordered_set>
 
 #include "ast.hpp"
 #include "type.hpp"
@@ -12,16 +15,100 @@
 namespace cg {
 
 CodeGenerator::CodeGenerator(std::ostream &output, sym::SymbolTable &symtab)
-  : out(output), symtab(symtab) {}
+  : output(output), symtab(symtab) {}
+
+// The load overwrites its address register, so the old address cannot escape.
+static bool
+foldStackLoad(std::string_view address, std::string &load)
+{
+  if (!address.starts_with("  addi ") || !(load.starts_with("  lw ") || load.starts_with("  ld "))) {
+    return false;
+  }
+  auto comma = address.find(", sp, ");
+  if (comma == std::string_view::npos) {
+    return false;
+  }
+  auto reg = address.substr(7, comma - 7);
+  if (reg == "sp" || std::string_view(load).substr(5) != std::format("{}, 0({})", reg, reg)) {
+    return false;
+  }
+  // The emitter already checked that the addi offset fits a signed 12-bit field.
+  load = std::format("{}{}, {}(sp)", load.substr(0, 5), reg, address.substr(comma + 6));
+  return true;
+}
+
+static void
+printFunction(std::ostream &output, std::string_view body)
+{
+  std::vector<std::string> lines;
+  for (auto line : body | std::views::split('\n')) {
+    if (!line.empty()) {
+      lines.emplace_back(line.begin(), line.end());
+    }
+  }
+  std::unordered_set<std::string_view> targets, following;
+  std::string *next = nullptr;
+  for (auto &text : lines | std::views::reverse) {
+    std::string_view line = text;
+    if (line.starts_with("  #")) {
+      continue;
+    }
+    if (line.ends_with(':')) {
+      following.insert(line.substr(0, line.size() - 1));
+      next = nullptr;
+      continue;
+    }
+    if (next && foldStackLoad(line, *next)) {
+      text.clear();
+      continue;
+    }
+    if (line.starts_with("  j ") || line.starts_with("  b") || line.starts_with(".global ")) {
+      auto target = line.substr(line.rfind(' ') + 1);
+      if (target == "1f" || target == "2b" || target == "3f") {
+        target.remove_suffix(1);
+      }
+      if (line.starts_with("  j ") && following.contains(target)) {
+        text.clear();
+        continue;
+      }
+      targets.insert(target);
+    }
+    following.clear();
+    next = &text;
+  }
+
+  std::string_view lastDst, lastSrc;
+  for (std::string_view line : lines) {
+    if (line.empty() || (line.ends_with(':') && !line.starts_with("  #")
+                         && !targets.contains(line.substr(0, line.size() - 1)))) {
+      continue;
+    }
+    if (line.starts_with("  mv ")) {
+      auto comma = line.find(',');
+      auto dst = line.substr(5, comma - 5);
+      auto src = line.substr(comma + 2);
+      if (dst == src || (dst == lastDst && src == lastSrc) || (dst == lastSrc && src == lastDst)) {
+        continue;
+      }
+      lastDst = dst;
+      lastSrc = src;
+    } else if (!line.starts_with("  #")) {
+      lastDst = lastSrc = {};
+    }
+    std::println(output, "{}", line);
+  }
+}
 
 void
 CodeGenerator::generate(const ast::Prog &prog)
 {
-  std::println(out, "  .text");
-  std::println(out, "  .align 2\n");
+  std::println(output, "  .text");
+  std::println(output, "  .align 2\n");
 
   for (const auto &funcdecl : prog.decls) {
     generateFunc(funcdecl->ircode);
+    printFunction(output, out.view());
+    out.str({});
   }
 }
 
@@ -46,7 +133,7 @@ CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
   memalloc.plan(quads, **func);
 
   for (const auto &code : quads) {
-    DBG(out, "  # {}", code->str());
+    DBG(out, "  # IR {}", code->str());
 
     switch (code->op) {
       case ir::IROp::ADD: case ir::IROp::SUB:
@@ -74,14 +161,12 @@ CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
         break;
       case ir::IROp::LOAD:
         if (code->dst.value->type->kind != type::TypeKind::UNIT) {
-          memalloc.moveTo(Register::T1, code->arg1.value);
-          memalloc.load(code->dst.value);
+          memalloc.load(code->dst.value, memalloc.read(code->arg1.value, Register::T1));
         }
         break;
       case ir::IROp::STORE:
         if (code->arg1.value && code->arg1.value->type->kind != type::TypeKind::UNIT) {
-          memalloc.moveTo(Register::T0, code->dst.value);
-          memalloc.storeThrough(code->arg1.value);
+          memalloc.storeThrough(code->arg1.value, memalloc.read(code->dst.value, Register::T0));
         }
         break;
       case ir::IROp::ASSIGN: emitAssign(code); break;
@@ -103,8 +188,6 @@ CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
           std::format("unsupport ir operator {}", ir::irop2str(code->op))
         );
     }
-
-    DBG(out, "");
   }
 
   std::println(out, "1:");
@@ -170,8 +253,8 @@ CodeGenerator::emitAccess(const ir::IRQuadPtr &code)
     throw std::runtime_error("Array element type does not match the index result");
   }
   const int size = layoutSize(dst->type);
-  memalloc.address(Register::T1, base);
   if (code->op == ir::IROp::INDEX && !index->isConst()) {
+    memalloc.address(Register::T1, base);
     memalloc.moveTo(Register::T0, index);
     std::println(out, "  li t6, {}", base->type->size());
     std::println(out, "  bltu t0, t6, 3f");
@@ -185,11 +268,17 @@ CodeGenerator::emitAccess(const ir::IRQuadPtr &code)
     int offset = 0;
     if (idx < 0 || idx >= base->type->size()) {
       std::println(out, "  ebreak");
+      return;
     } else if (code->op == ir::IROp::DOT) {
       offset = fieldOffset(base->type, idx);
     } else {
       offset = idx * size;
     }
+    if (!memalloc.indirect(base)) {
+      memalloc.loadLocal(dst, base, offset);
+      return;
+    }
+    memalloc.address(Register::T1, base);
     if (offset && fitsImm(offset)) {
       std::println(out, "  addi t1, t1, {}", offset);
     } else if (offset) {
@@ -241,9 +330,7 @@ CodeGenerator::emitCall(const ir::IRQuadPtr &code)
   const auto &value = code->dst.value;
   memalloc.prepareParam(code->elems, value);
   std::println(out, "  call {}", code->label);
-  if (value && !isAggregate(value->type) && value->type->kind != type::TypeKind::UNIT) {
-    memalloc.write(value, Register::A0);
-  }
+  memalloc.receiveResult(value);
 }
 
 static int
@@ -318,6 +405,10 @@ CodeGenerator::emitImmBinary(const ir::IRQuadPtr &code, Register src, Register d
   bool left = code->arg1.isConst();
   std::int64_t imm = getConstantVal(left ? code->arg1.value : code->arg2.value);
   auto op = code->op;
+  if (op == MUL && std::has_single_bit(std::uint32_t(imm))) {
+    std::println(out, "  slliw {}, {}, {}", dst, src, std::countr_zero(std::uint32_t(imm)));
+    return true;
+  }
   if (op == SUB && !left) {
     imm = -imm;
     op = ADD;

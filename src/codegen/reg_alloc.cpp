@@ -82,6 +82,8 @@ struct Interval {
   Symbol &home;
   size_t start, end;
   int width;
+  std::optional<Register> hint;
+  const Symbol *copyFrom = nullptr;
 
   void spill(StackAllocator &stack) {
     home.stackloc = stack.alloc(width, width);
@@ -93,9 +95,7 @@ struct Interval {
 void
 linearScan(std::vector<Interval *> &order, const std::vector<size_t> &calls, StackAllocator &stack)
 {
-  // a0..a7 are exclusively for argument/result moves. Reserve
-  // t0..t2 for operands and copies, and t6 for large offsets and literals.
-  std::set<Register> free{Register::T3, Register::T4, Register::T5};
+  std::set<Register> free(std::from_range, CALLER_SAVED_REGS);
   free.insert_range(CALLEE_SAVED_REGS);
   std::vector<Interval *> active;
   std::ranges::stable_sort(order, {}, &Interval::start);
@@ -104,9 +104,18 @@ linearScan(std::vector<Interval *> &order, const std::vector<size_t> &calls, Sta
       free.insert(*active.front()->home.reg);
       active.erase(active.begin());
     }
-    auto call = std::ranges::upper_bound(calls, cur->start);
+    auto call = std::ranges::lower_bound(calls, cur->start);
     bool crosses = call != calls.end() && *call < cur->end;
     auto available = crosses ? free.lower_bound(Register::S0) : free.begin();
+    auto prefer = [&](std::optional<Register> reg) {
+      if (reg && (!crosses || isCallee(*reg)) && free.contains(*reg)) {
+        available = free.find(*reg);
+      }
+    };
+    if (cur->copyFrom) {
+      prefer(cur->copyFrom->reg);
+    }
+    prefer(cur->hint);
     if (available != free.end()) {
       cur->home.reg = *available;
       free.erase(available);
@@ -147,27 +156,32 @@ allocateRegisters(const std::vector<ir::IRQuadPtr> &code, const sym::Function &f
   std::vector<size_t> calls;
   for (auto &block : blocks) {
     for (size_t i = block.first; i <= block.last; ++i) {
-      // Use layout order, with distinct boundary points so live-out values
-      // span a call even when it is the last instruction before a label.
-      size_t pos = 2 * i + 1;
-      auto visit = [&](const sym::ValuePtr &value, bool def) {
+      // Inputs die before the output is written. A call clobbers registers
+      // between those points, including immediately before a block boundary.
+      auto visit = [&](const sym::ValuePtr &value, bool def,
+                       std::optional<Register> hint = {}) -> Interval * {
         if (!value || value->isConst()) {
-          return;
+          return nullptr;
         }
         auto &home = locations[value];
         if (home.indirect || home.addressTaken || isAggregate(value->type)) {
           if (home.stackloc < 0) {
-            home.stackloc = home.indirect ? stack.alloc(REG_SIZE, REG_SIZE)
-                                          : stack.alloc(layoutSize(value->type), layoutAlign(value->type));
+            int size = home.indirect ? REG_SIZE : layoutSize(value->type);
+            int align = size >= REG_SIZE && size <= 2 * REG_SIZE ? REG_SIZE : layoutAlign(value->type);
+            home.stackloc = stack.alloc(size, align);
           }
-          return;
+          return nullptr;
         }
         if (value->type->kind == type::TypeKind::UNIT) {
-          return;
+          return nullptr;
         }
+        size_t pos = 2 * i + def;
         auto [it, inserted] = intervals.try_emplace(value, home, pos, pos, layoutSize(value->type));
         if (inserted) {
           order.push_back(&it->second);
+        }
+        if (!it->second.hint) {
+          it->second.hint = hint;
         }
         it->second.end = pos;
         if (def) {
@@ -175,21 +189,35 @@ allocateRegisters(const std::vector<ir::IRQuadPtr> &code, const sym::Function &f
         } else if (!block.def.contains(value)) {
           block.use.insert(value);
         }
+        return &it->second;
       };
       const auto &quad = *code[i];
       if (quad.op == ir::IROp::FUNC) {
+        size_t slot = byReference(func.type);
         for (const auto &arg : func.argv) {
-          visit(arg, true);
+          visit(arg, true, slot < ARG_REGS ? std::optional(toReg(slot)) : std::nullopt);
+          slot += argumentSlots(arg);
         }
-      } else if (quad.op == ir::IROp::CALL) {
-        calls.push_back(pos);
+        continue;
       }
-      visit(quad.arg1.value, false);
+      bool call = quad.op == ir::IROp::CALL;
+      if (call) {
+        calls.push_back(2 * i);
+      }
+      auto a0 = std::optional(Register::A0);
+      auto src = visit(quad.arg1.value, false, quad.op == ir::IROp::RETURN ? a0 : std::nullopt);
       visit(quad.arg2.value, false);
+      size_t slot = call && quad.dst.value && byReference(quad.dst.value->type);
       for (const auto &elem : quad.elems) {
-        visit(elem.value, false);
+        visit(elem.value, false, call && slot < ARG_REGS ? std::optional(toReg(slot)) : std::nullopt);
+        if (call) {
+          slot += argumentSlots(elem.value);
+        }
       }
-      visit(quad.dst.value, quad.op != ir::IROp::STORE);
+      auto dst = visit(quad.dst.value, quad.op != ir::IROp::STORE, call ? a0 : std::nullopt);
+      if (quad.op == ir::IROp::ASSIGN && src && dst) {
+        dst->copyFrom = &src->home;
+      }
     }
   }
 

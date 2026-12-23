@@ -155,16 +155,18 @@ def generate(rng):
             for v in a:
                 x = mix(x, v)
         elif block == "matrix":
-            helpers.append("""fn matrix(a: i32, b: i32) -> [[i32; 2]; 2] {
+            helpers.append("""fn matrix(input: [i32; 2]) -> [[i32; 2]; 2] {
+    let a = input[0];
+    let b = input[1];
     [[a, b], [mix(a, b), mix(b, a)]]
 }""")
-            body.append("""let grid = matrix(x, y);
+            body.append("""let grid = matrix([x, y]);
     for row in grid { x = mix(x + row[0], row[1]); }""")
             for a, b in [(x, y), (mix(x, y), mix(y, x))]:
                 x = mix(i32(x + a), b)
         elif block == "pair":
-            helpers.append("fn pair(a: i32, b: i32) -> (i32, bool) { (mix(a, b), a < b) }")
-            body.append("""let mut p = pair(x, y);
+            helpers.append("fn pair(p: (i32, i32)) -> (i32, bool) { (mix(p.0, p.1), p.0 < p.1) }")
+            body.append("""let mut p = pair((x, y));
     { let r = &mut p; (*r).0 = mix((*r).0, x); }
     let flags: [bool; 3] = [p.1, x == y, false];
     for flag in flags {
@@ -174,9 +176,9 @@ def generate(rng):
             for flag in [x < y, x == y, False]:
                 x = mix(v, x) if flag else mix(x, v)
         elif block == "ref":
-            helpers.append("fn tagged(a: &i32, b: i32) -> (i32, &i32) { (mix(*a, b), a) }")
+            helpers.append("fn tagged(p: (&i32, i32)) -> (i32, &i32) { (mix(*p.0, p.1), p.0) }")
             body.append("""let old = x;
-    let t = tagged(&old, y);
+    let t = tagged((&old, y));
     x = mix(t.0, *t.1);""")
             x = mix(mix(x, y), x)
         elif block == "update":

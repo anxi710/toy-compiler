@@ -12,7 +12,7 @@ StackAllocator::reset(size_t maxArgs)
   if (maxArgs > INT_MAX / REG_SIZE) {
     throw std::runtime_error("Too many arguments for a stack frame");
   }
-  usage = maxArgs > 8 ? alignUp((maxArgs - 8) * REG_SIZE, 16) : 0;
+  usage = maxArgs > ARG_REGS ? alignUp((maxArgs - ARG_REGS) * REG_SIZE, 16) : 0;
   raOffset = alloc(REG_SIZE, REG_SIZE);
   saved.clear();
 }
@@ -71,8 +71,8 @@ StackAllocator::access(std::ostream &out, std::string_view op, Register reg, int
 void
 StackAllocator::loadArg(std::ostream &out, Register dst, size_t index) const
 {
-  CHECK(index >= 8, "expected a stack argument");
-  emitAccess(out, "ld", dst, alignUp(usage, 16) + (index - 8) * REG_SIZE);
+  CHECK(index >= ARG_REGS, "expected a stack argument");
+  emitAccess(out, "ld", dst, alignUp(usage, 16) + (index - ARG_REGS) * REG_SIZE);
 }
 
 void

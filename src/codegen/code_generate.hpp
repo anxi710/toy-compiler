@@ -2,6 +2,7 @@
 
 #include <vector>
 #include <ostream>
+#include <sstream>
 
 #include "mem_alloc.hpp"
 
@@ -47,7 +48,8 @@ private:
   inline void emitLeq(Register lhs, Register rhs, Register dst);
 
 private:
-  std::ostream &out;
+  std::ostream &output;
+  std::ostringstream out;
   sym::SymbolTable &symtab;
   type::TypePtr returnType;
   StackAllocator stackalloc;

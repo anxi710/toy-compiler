@@ -22,6 +22,7 @@ enum class Register : std::uint8_t {
 };
 
 constexpr unsigned char REG_SIZE = 8; // 8 byte = 64 bit
+constexpr size_t ARG_REGS = 8;
 
 // t6 is reserved for literals and stack addresses outside the I-type range.
 constexpr bool fitsImm(std::int64_t value) {
@@ -40,6 +41,13 @@ constexpr std::array CALLEE_SAVED_REGS = {
   Register::S0, Register::S1, Register::S2,  Register::S3,
   Register::S4, Register::S5, Register::S6,  Register::S7,
   Register::S8, Register::S9, Register::S10, Register::S11
+};
+
+// Reserve t0..t2 for operands and parallel copies, and t6 for offsets and literals.
+constexpr std::array CALLER_SAVED_REGS = {
+  Register::A0, Register::A1, Register::A2, Register::A3,
+  Register::A4, Register::A5, Register::A6, Register::A7,
+  Register::T3, Register::T4, Register::T5
 };
 
 inline std::string toString(Register r) {
