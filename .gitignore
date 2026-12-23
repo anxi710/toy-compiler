@@ -9,6 +9,7 @@
 !.clang-tidy
 !.githooks/*
 !riscv-asm/main.c
+!riscv-asm/start.s
 !src/**/*.cpp
 !src/**/*.hpp
 !src/**/*.inl

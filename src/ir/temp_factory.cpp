@@ -18,7 +18,7 @@ TempFactory::produce(util::Position pos, type::TypePtr type)
   auto temp = std::make_shared<sym::Temp>();
   temp->name = std::format("%{}", cnt++);
   temp->pos = pos;
-  temp->mut = false; // TODO: 临时变量是否一定不变还有待商榷
+  temp->mut = false; // mut 表示源语言绑定的可变性，不限制 IR 更新循环下标等临时变量
   temp->init = true;
   temp->type = std::move(type);
 

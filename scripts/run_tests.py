@@ -1,12 +1,13 @@
 """Run the compiler on each fixture without assembling or executing RISC-V code."""
 
+import os
 import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = ROOT / "build/toy_compiler"
+COMPILER = ROOT / os.environ.get("TOY_COMPILER", "build/toy_compiler")
 
 # Only these fixtures must fail with a specific diagnostic and no output files.
 ERRORS = {

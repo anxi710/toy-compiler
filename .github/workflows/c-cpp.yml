@@ -2,37 +2,42 @@ name: C/C++ CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: archlinux
-
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [clang++, g++]
+    env:
+      CXX: ${{ matrix.cxx }}
     steps:
-    - uses: actions/checkout@v4
-
-    # - name: Install Clang 20 from LLVM prebuilt
-    #   run: |
-    #     wget -qO - https://apt.llvm.org/llvm.sh | sudo bash -s -- 20
-    #     sudo apt install -y libc++-20-dev libc++abi-20-dev
-
-    # - name: Set default clang alternatives
-    #   run: |
-    #     sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-20 100
-    #     sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-20 100
-    #     sudo update-alternatives --set clang /usr/bin/clang-20
-    #     sudo update-alternatives --set clang++ /usr/bin/clang++-20
-    #     clang --version
-    #     clang++ --version
-
-    - name: Build
-      run: |
-        make all
-
-    - name: Test
-      run: make test
-
-    - name: Run RV64 tests when tools are available
-      run: make test-rv64
+      - name: Install build tools
+        run: |
+          pacman -Syu --noconfirm --needed git make perl gcc python
+          if [ "$CXX" = clang++ ]; then
+            pacman -S --noconfirm --needed clang llvm lld qemu-user python-unicorn
+          fi
+      - uses: actions/checkout@v6
+      - name: Build and test
+        run: make -j"$(nproc)" test
+      - name: Run RV64 tests on Unicorn and QEMU
+        if: matrix.cxx == 'clang++'
+        run: |
+          make test-rv64 RV64_ARGS="--backend both --require-runtime"
+          make -C riscv-asm
+      - name: Build and test release
+        run: |
+          make clean
+          make -j"$(nproc)" DEBUG=0 test
+      - name: Test with ASan and UBSan
+        if: matrix.cxx == 'clang++'
+        run: make -j"$(nproc)" test-asan

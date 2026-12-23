@@ -1,5 +1,6 @@
 # Flags
 CXXFLAGS := -Wall -Wno-register -std=c++26
+SANITIZERS := -fsanitize=address,undefined
 
 # Debug flags
 DEBUG ?= 1
@@ -43,7 +44,7 @@ CPPFLAGS = $(INC_FLAGS) -MMD -MP
 
 # Main target
 $(BUILD_DIR)/$(TARGET_EXEC): $(OBJS)
-	$(CXX) $(OBJS) -lpthread -ldl -o $@
+	$(CXX) $(LDFLAGS) $(OBJS) -lpthread -ldl -o $@
 
 # C++ source
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
@@ -55,15 +56,24 @@ $(BUILD_DIR)/ast/accept.o: $(SRC_DIR)/ast/accept.cpp
 $(SRC_DIR)/ast/accept.cpp: $(SRC_DIR)/generate_accept.pl
 	perl $< > $@
 
-.PHONY: all test test-rv64 verbose bear clean clean-all
+.PHONY: all test test-asan test-rv64 verbose bear clean clean-all
 
 all: $(BUILD_DIR)/$(TARGET_EXEC)
+
+test test-rv64: export TOY_COMPILER := $(BUILD_DIR)/$(TARGET_EXEC)
 
 test: all
 	python3 scripts/run_tests.py
 
+# Keep instrumented objects separate. Exit 1 is expected for invalid input.
+test-asan:
+	ASAN_OPTIONS=detect_leaks=1:exitcode=2 UBSAN_OPTIONS=halt_on_error=1:exitcode=2 \
+	$(MAKE) BUILD_DIR=$(BUILD_DIR)/asan \
+		CXXFLAGS="$(CXXFLAGS) $(SANITIZERS) -fno-omit-frame-pointer" \
+		LDFLAGS="$(LDFLAGS) $(SANITIZERS)" test
+
 test-rv64: all
-	python3 scripts/run_rv64_tests.py
+	python3 scripts/run_rv64_tests.py $(RV64_ARGS)
 
 verbose:
 	@VERBOSE=1 $(MAKE) all
