@@ -90,6 +90,17 @@ Parser::match(TokenType type)
   return false;
 }
 
+bool
+Parser::matchAmp()
+{
+  // In prefix position, && starts two borrows or reference types.
+  if (check(TokenType::ANDAND)) {
+    cur = Token{TokenType::AMP, "&", cur.pos + util::Position{0, 1}};
+    return true;
+  }
+  return match(TokenType::AMP);
+}
+
 /**
  * @brief  检查当前 token 是否为指定类型
  * @param  type TokenType（指定的 token 类型）
@@ -161,14 +172,44 @@ Parser::parseProgram() try
   advance();
   // Prog -> (FuncDecl)*
 
-  // 循环解析函数声明
-  std::vector<ast::DeclPtr> decls;
+  // Body parsing also checks types and emits IR, so collect every signature first.
+  struct PendingFunction {
+    util::Position pos;
+    ast::FuncHeaderDeclPtr header;
+    util::Position body;
+  };
+  std::vector<PendingFunction> functions;
   while (check(TokenType::FN)) {
-    decls.push_back(parseFuncDecl());
+    auto pos = cur.pos;
+    auto header = parseFuncHeaderDecl();
+    functions.push_back({pos, header, cur.pos});
+    consume(TokenType::LBRACE, "Expect '{'");
+    int depth = 1;
+    while (depth) {
+      if (check(TokenType::END)) {
+        unexpected("Expect '}'");
+      }
+      if (check(TokenType::LBRACE)) ++depth;
+      if (check(TokenType::RBRACE)) --depth;
+      advance();
+    }
   }
 
   if (!check(TokenType::END)) {
     unexpected("Expect 'fn'");
+  }
+
+  std::vector<ast::DeclPtr> decls;
+  for (const auto &[pos, header, body] : functions) {
+    lexer.reset(body);
+    la.reset();
+    advance();
+    builder.ctx->enterFunc(header->name);
+    auto func = std::make_shared<ast::FuncDecl>(header, parseStmtBlockExpr());
+    func->pos = pos;
+    builder.build(*func);
+    builder.ctx->exitScope();
+    decls.push_back(func);
   }
 
   // 检查 Prog 的语义、拼接各函数的中间代码
@@ -216,27 +257,6 @@ Parser::parseInnerVarDecl()
 }
 
 /**
- * @brief  解析函数声明
- * @return 解析到的 ast::FuncDecl 结点指针
- */
-ast::FuncDeclPtr
-Parser::parseFuncDecl()
-{
-  // FuncDecl -> FuncHeaderDecl BlockStmt
-
-  util::Position declpos = cur.pos;
-  auto header = parseFuncHeaderDecl();
-  auto body   = parseStmtBlockExpr();
-
-  auto funcdecl = std::make_shared<ast::FuncDecl>(header, body);
-  funcdecl->pos = declpos;
-
-  builder.build(*funcdecl);
-  builder.ctx->exitScope();
-  return funcdecl;
-}
-
-/**
  * @brief  解析函数头声明
  * @return 解析到的 ast::FuncHeaderDecl 结点指针
  */
@@ -249,7 +269,7 @@ Parser::parseFuncHeaderDecl()
 
   auto [funcname, declpos] = parseID();
 
-  if (!builder.ctx->enterFunc(funcname, declpos)) {
+  if (!builder.ctx->declareFunc(funcname, declpos)) {
     reporter.report(
       err::SemErrType::DUPLICATE_FUNC,
       std::format("函数 '{}' 已定义", funcname),
@@ -332,7 +352,7 @@ Parser::parseType()
   ast::Type type;
   type.pos = cur.pos; // 避免在类型系统中引入 util::Position
 
-  if (match(TokenType::AMP)) {
+  if (matchAmp()) {
     bool mut = match(TokenType::MUT);
     type.type = builder.ctx->produceRefType(parseType().type, mut);
     return type;
@@ -559,7 +579,7 @@ Parser::parseExpr()
   //       | ForLoopExpr
   //       | StmtBlockExpr
   //       | AssignExpr
-  //       | CmpExpr
+  //       | LogicalExpr
 
   switch (cur.type) {
     case TokenType::RETURN:   return parseRetExpr();
@@ -579,13 +599,16 @@ Parser::parseExpr()
     }
     case TokenType::ID:
     case TokenType::AMP:
+    case TokenType::ANDAND:
+    case TokenType::MINUS:
+    case TokenType::BANG:
     case TokenType::MUL:
     case TokenType::INT:
     case TokenType::TRUE:
     case TokenType::FALSE:
     case TokenType::LPAREN:
     case TokenType::LBRACK: {
-      auto expr = parseCmpExpr();
+      auto expr = parseLogicalExpr(ast::LogicalExpr::Op::OR);
       if (check(TokenType::ASSIGN)) {
         if (expr->place == ast::Expr::Place::NONE) {
           unexpected("Expect an assignable place");
@@ -760,8 +783,31 @@ tokenType2AriOper(TokenType type)
     case TokenType::MINUS: return ast::AriOper::SUB;
     case TokenType::MUL:   return ast::AriOper::MUL;
     case TokenType::DIV:   return ast::AriOper::DIV;
+    case TokenType::PERCENT: return ast::AriOper::REM;
     default: UNREACHABLE("unreachable point");
   }
+}
+
+ast::ExprPtr
+Parser::parseLogicalExpr(ast::LogicalExpr::Op op)
+{
+  using Op = ast::LogicalExpr::Op;
+  auto operand = [&] {
+    return op == Op::OR ? parseLogicalExpr(Op::AND) : parseCmpExpr();
+  };
+  auto lhs = operand();
+  while (check(op == Op::OR ? TokenType::OROR : TokenType::ANDAND)) {
+    auto pos = cur.pos;
+    advance();
+    builder.ctx->enterLogicalRhs();
+    auto rhs = operand();
+    builder.ctx->exitLogicalRhs();
+    auto expr = std::make_shared<ast::LogicalExpr>(lhs, op, rhs);
+    expr->pos = pos;
+    builder.build(*expr);
+    lhs = expr;
+  }
+  return lhs;
 }
 
 /**
@@ -832,10 +878,10 @@ Parser::parseAddExpr()
 ast::ExprPtr
 Parser::parseMulExpr()
 {
-  // MulExpr -> (MulExpr [* | /])* Factor
+  // MulExpr -> Factor ([* | / | %] Factor)*
 
   ast::ExprPtr lhs = parseFactor();
-  while (check(TokenType::MUL) || check(TokenType::DIV)) {
+  while (check(TokenType::MUL) || check(TokenType::DIV) || check(TokenType::PERCENT)) {
     util::Position pos = cur.pos;
 
     TokenType op = cur.type;
@@ -861,12 +907,28 @@ Parser::parseMulExpr()
 ast::ExprPtr
 Parser::parseFactor()
 {
-  // Postfix projections bind more tightly than prefix borrows and dereferences.
+  // Postfix projections bind more tightly than all prefix operators.
   auto pos = cur.pos;
-  if (check(TokenType::AMP) || check(TokenType::MUL)) {
+  if (check(TokenType::MINUS) || check(TokenType::BANG)) {
+    using Op = ast::UnaryExpr::Op;
+    auto op = check(TokenType::MINUS) ? Op::NEG : Op::NOT;
+    advance();
+    if (op == Op::NEG && check(TokenType::INT)
+        && !checkAhead(TokenType::DOT) && !checkAhead(TokenType::LBRACK)) {
+      // Parse the sign with the digits so from_chars accepts INT32_MIN.
+      cur.value.insert(cur.value.begin(), '-');
+      cur.pos = pos;
+      return parseElement();
+    }
+    auto unary = std::make_shared<ast::UnaryExpr>(op, parseFactor());
+    unary->pos = pos;
+    builder.build(*unary);
+    return unary;
+  }
+  if (check(TokenType::AMP) || check(TokenType::ANDAND) || check(TokenType::MUL)) {
     using Op = ast::RefExpr::Op;
     auto op = Op::DEREF;
-    if (match(TokenType::AMP)) {
+    if (matchAmp()) {
       op = match(TokenType::MUT) ? Op::BORROW_MUT : Op::BORROW;
     } else {
       advance();
@@ -996,6 +1058,9 @@ Parser::parseTupElems()
 ast::ExprPtr
 Parser::parseElement()
 {
+  if (check(TokenType::LBRACE)) {
+    return parseExpr();
+  }
   if (check(TokenType::LBRACK)) {
     return parseArrElems();
   }

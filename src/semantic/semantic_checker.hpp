@@ -34,6 +34,8 @@ public:
   void visit(ast::Variable&);
   void visit(ast::ArrAcc&);
   void visit(ast::TupAcc&);
+  void visit(ast::LogicalExpr&);
+  void visit(ast::UnaryExpr&);
   void visit(ast::CmpExpr&);
   void visit(ast::AriExpr&);
   void visit(ast::ArrElems&);

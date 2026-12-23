@@ -50,7 +50,7 @@ CodeGenerator::generateFunc(const std::vector<ir::IRQuadPtr> &funccode)
 
     switch (code->op) {
       case ir::IROp::ADD: case ir::IROp::SUB:
-      case ir::IROp::MUL: case ir::IROp::DIV:
+      case ir::IROp::MUL: case ir::IROp::DIV: case ir::IROp::REM:
       case ir::IROp::EQ:  case ir::IROp::NEQ:
       case ir::IROp::GT:  case ir::IROp::GEQ:
       case ir::IROp::LT:  case ir::IROp::LEQ: {
@@ -257,6 +257,7 @@ calculateConst(ir::IROp op, const ir::Operand &arg1, const ir::Operand &arg2)
     case ir::IROp::SUB: return lhs  - rhs;
     case ir::IROp::MUL: return lhs  * rhs;
     case ir::IROp::DIV: return rhs == 0 ? -1 : lhs / rhs; // Match RV64IM divw.
+    case ir::IROp::REM: return rhs == 0 ? lhs : lhs % rhs;
     case ir::IROp::EQ:  return static_cast<int>(lhs == rhs);
     case ir::IROp::NEQ: return static_cast<int>(lhs != rhs);
     case ir::IROp::GT:  return static_cast<int>(lhs  > rhs);
@@ -296,6 +297,7 @@ CodeGenerator::emitBinary(const ir::IRQuadPtr &code, Register dst)
     case ir::IROp::SUB: emitSub(lhs, rhs, dst); return;
     case ir::IROp::MUL: emitMul(lhs, rhs, dst); return;
     case ir::IROp::DIV: emitDiv(lhs, rhs, dst); return;
+    case ir::IROp::REM: emitRem(lhs, rhs, dst); return;
     case ir::IROp::EQ:  emitEq(lhs, rhs, dst);  return;
     case ir::IROp::NEQ: emitNeq(lhs, rhs, dst); return;
     case ir::IROp::GT:  emitGt(lhs, rhs, dst);  return;
@@ -366,6 +368,12 @@ void
 CodeGenerator::emitDiv(Register lhs, Register rhs, Register dst)
 {
   std::println(out, "  divw {}, {}, {}", dst, lhs, rhs);
+}
+
+void
+CodeGenerator::emitRem(Register lhs, Register rhs, Register dst)
+{
+  std::println(out, "  remw {}, {}, {}", dst, lhs, rhs);
 }
 
 void

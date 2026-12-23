@@ -398,6 +398,44 @@ IRBuilder::visit(ast::TupAcc &tacc)
   );
 }
 
+void
+IRBuilder::visit(ast::UnaryExpr &expr)
+{
+  auto src = expr.operand->symbol;
+  expr.symbol = ctx.produceTemp(expr.pos, expr.type.type);
+  expr.ircode = expr.operand->ircode;
+  if (expr.op == ast::UnaryExpr::Op::NEG) {
+    expr.ircode.push_back(QuadFactory::makeOperation(
+      IROp::SUB, ctx.declareConst(0, expr.pos), src, expr.symbol));
+  } else {
+    expr.ircode.push_back(QuadFactory::makeOperation(
+      IROp::EQ, src, ctx.declareConst(false, expr.pos), expr.symbol));
+  }
+}
+
+void
+IRBuilder::visit(ast::LogicalExpr &expr)
+{
+  bool isOr = expr.op == ast::LogicalExpr::Op::OR;
+  auto end = std::format(".Llogic{}", nextLogicalLabel++);
+  expr.symbol = ctx.produceTemp(expr.pos, expr.type.type);
+
+  // Set the short-circuit result before the branch so only the RHS can replace it.
+  expr.ircode = concatIrcode(
+    expr.lhs->ircode,
+    std::vector{
+      QuadFactory::makeAssign(ctx.declareConst(isOr, expr.pos), expr.symbol),
+      isOr ? QuadFactory::makeBnez(expr.lhs->symbol, end)
+           : QuadFactory::makeBeqz(expr.lhs->symbol, end)
+    },
+    expr.rhs->ircode,
+    std::vector{
+      QuadFactory::makeAssign(expr.rhs->symbol, expr.symbol),
+      QuadFactory::makeLabel(end)
+    }
+  );
+}
+
 static IROp
 cmpOp2IROp(ast::CmpOper op)
 {
@@ -440,6 +478,7 @@ ariOp2IROp(ast::AriOper op)
     case ast::AriOper::SUB: return IROp::SUB;
     case ast::AriOper::MUL: return IROp::MUL;
     case ast::AriOper::DIV: return IROp::DIV;
+    case ast::AriOper::REM: return IROp::REM;
   }
   UNREACHABLE("unknown arithmetic operator");
 }

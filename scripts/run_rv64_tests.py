@@ -52,8 +52,69 @@ def cases():
         ("x + 1", 2147483647, minimum), ("x - 1", minimum, 2147483647),
         ("x * 3", 2147483647, 2147483645), ("42 / x", 0, -1),
         ("x / (0 - 1)", minimum, minimum),
+        ("x % 0", -17, -17), ("x % 1", -7, 0), ("x % -1", minimum, 0),
+        ("x % 5", -17, -2), ("17 % x", -5, 2), ("0 % x", 0, 0),
+        ("x % 7 * 2 / 3 + 1", 11, 3), ("x * 2 % 7", 5, 3),
+        ("-x", minimum, minimum), ("--x", -7, -7), ("2 * -x + (-x)", 7, -21),
+        ("-x * 2 % 5", 9, -3),
     ]:
         yield Case(expr, f"fn probe(x: i32) -> i32 {{ {expr} }}", result, (arg,))
+    for expr, result in [
+        ("-2147483648", minimum), ("--2147483648", minimum),
+        ("-2147483648 % -1", 0), ("-17 % 0", -17), ("-17 % -5", -2),
+    ]:
+        yield Case(expr, f"fn probe() -> i32 {{ {expr} }}", result)
+    yield Case("dynamic remainder", "fn probe(x: i32, y: i32) -> i32 { x % y }",
+               minimum, (minimum, 0))
+    yield Case("negate dereference", "fn probe(b: &i32) -> i32 { -*b }", -37, (REF,))
+    yield Case("negate projection", "fn probe() -> i32 { -[(3, 7)][0].1 }", -7)
+    yield Case("constant not", "fn probe() -> bool { !false }", 1)
+    yield Case("not dereference", "fn probe(b: bool) -> bool { !*&b }", 0, (1,))
+    yield Case("logical precedence", """
+        fn probe(x: i32) -> bool { x == 7 || x % 2 == 1 && !!false }
+        """, 1, (7,))
+    for flag, expected in [(0, 2), (1, 101)]:
+        yield Case(f"short-circuit calls {flag}", """
+            fn probe(b: bool) -> i32 {
+                let mut n = 0;
+                let left = b && touch(&mut n, 1);
+                let right = b || touch(&mut n, 2);
+                if left && right { n = n + 100; }
+                n
+            }
+            fn touch(n: &mut i32, digit: i32) -> bool {
+                *n = *n * 10 + digit;
+                true
+            }""", expected, (flag,))
+    yield Case("short-circuit bounds", """
+        fn probe(i: i32) -> bool {
+            let a = [4, 5];
+            !(i < 2 && a[i] == 4) && (i >= 2 || a[i] == 5)
+        }""", 1, (2,))
+    yield Case("constant short circuit", """
+        fn probe() -> bool {
+            let a = [true];
+            false && a[1] || true || a[2]
+        }""", 1)
+    yield Case("short-circuit blocks", """
+        fn probe(b: bool) -> i32 {
+            let mut x = 0;
+            b && { x = 1; true };
+            b || { x = 2; false };
+            loop { x == 2 && { break x; true }; break 0; }
+        }""", 2, (0,))
+    yield Case("logical loop guards", """
+        fn probe(n: i32) -> i32 {
+            let mut sum = 0;
+            for i in 0..n {
+                let mut j = 0;
+                while j < i && (j < 2 || i == 3) {
+                    if i % 2 == 1 && !(j == 1 || j == 3) { sum = sum + i; }
+                    j = j + 1;
+                }
+            }
+            loop { if n == 0 || sum > 0 && n > 0 { break sum; } }
+        }""", 7, (5,))
     yield Case("constant-left comparison", "fn probe(x: i32) -> bool { 5 < x }", 1, (6,))
     yield Case("bool branches", """
         fn probe(a: bool, b: bool) -> bool {
@@ -76,6 +137,15 @@ def cases():
             if n < 2 { return n; }
             probe(n - 1) + probe(n - 2)
         }""", 55, (10,))
+    for n in (10, 11):
+        yield Case(f"mutual recursion {n}", """
+            fn is_even(n: i32) -> bool { n == 0 || is_odd(n - 1) }
+            fn is_odd(n: i32) -> bool { n != 0 && is_even(n - 1) }
+            """, int(n % 2 == 0), (n,), "is_even")
+    yield Case("forward aggregate return", """
+        fn probe(x: i32) -> (i32, i32) { pair(x) }
+        fn pair(n: i32) -> (i32, i32) { (n + 1, -n) }
+        """, (8, -7), (7,))
     yield Case("nested loops", """
         fn probe() -> i32 {
             let mut n = 0;

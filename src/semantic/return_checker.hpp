@@ -17,6 +17,9 @@ public:
   void visit(ast::BreakExpr &bexpr) override;
   void visit(ast::AssignExpr &aexpr) override;
   void visit(ast::BracketExpr &bexpr) override;
+  void visit(ast::UnaryExpr &expr) override { expr.operand->accept(*this); }
+  // Only the left operand runs on every path.
+  void visit(ast::LogicalExpr &expr) override { expr.lhs->accept(*this); }
   void visit(ast::IfExpr &iexpr) override;
   void visit(ast::ElseClause &eclause) override;
   void visit(ast::WhileLoopExpr&wlexpr) override;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <unordered_set>
 #include <vector>
 #include <variant>
 #include <optional>
@@ -57,7 +58,11 @@ public:
 
 public:
   // utils
-  [[nodiscard]] bool enterFunc(const std::string &name, util::Position pos);
+  [[nodiscard]] bool declareFunc(const std::string &name, util::Position pos);
+  void enterFunc(const std::string &name);
+  void enterLogicalRhs();
+  void exitLogicalRhs();
+  [[nodiscard]] bool recordAssignment(const sym::ValuePtr &value);
   void enterBlockExpr();
   void enterIf();
   void enterElse();
@@ -127,6 +132,8 @@ private:
   // 当前函数上下文
   sym::FunctionPtr curfunc;
   int scopenum = 0; // 函数内部子作用域个数
+  std::vector<std::vector<sym::ValuePtr>> conditionalInits;
+  std::unordered_set<sym::ValuePtr> maybeAssigned;
 
   // 作用域上下文
   std::vector<Scope> scopestack;

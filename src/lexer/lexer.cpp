@@ -91,9 +91,21 @@ Lexer::matchThroughDFA(const std::string &view)
     case ':': token = {TokenType::COLON,     ":"}; break;
     case ',': token = {TokenType::COMMA,     ","}; break;
     case '+': token = {TokenType::PLUS,      "+"}; break;
-    case '&': token = {TokenType::AMP,       "&"}; break;
     case '*': token = {TokenType::MUL,       "*"}; break;
     case '/': token = {TokenType::DIV,       "/"}; break;
+    case '%': token = {TokenType::PERCENT,   "%"}; break;
+    case '&':
+      if (schar == '&') {
+        token = {TokenType::ANDAND, "&&"};
+      } else {
+        token = {TokenType::AMP, "&"};
+      }
+      break;
+    case '|':
+      if (schar == '|') {
+        token = {TokenType::OROR, "||"};
+      }
+      break;
     case '=':
       if (schar == '=') {
         token = {TokenType::EQ, "=="};
@@ -132,6 +144,8 @@ Lexer::matchThroughDFA(const std::string &view)
     case '!':
       if (schar == '=') {
         token = {TokenType::NEQ, "!="};
+      } else {
+        token = {TokenType::BANG, "!"};
       }
       break;
   } // end of switch

@@ -38,6 +38,7 @@ private:
   inline void emitSub(Register lhs, Register rhs, Register dst);
   inline void emitMul(Register lhs, Register rhs, Register dst);
   inline void emitDiv(Register lhs, Register rhs, Register dst);
+  inline void emitRem(Register lhs, Register rhs, Register dst);
   inline void emitEq(Register lhs, Register rhs, Register dst);
   inline void emitNeq(Register lhs, Register rhs, Register dst);
   inline void emitGt(Register lhs, Register rhs, Register dst);
