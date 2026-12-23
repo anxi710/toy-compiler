@@ -76,6 +76,7 @@ struct IRQuad {
   std::vector<Operand> elems;
   std::string label; // 仅在跳转指令中有效！
 
+  bool unchecked = false; // INDEX guarded by the array iteration header
   [[nodiscard]] std::string str() const;
 };
 using IRQuadPtr = std::shared_ptr<IRQuad>;

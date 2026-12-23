@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <variant>
@@ -60,7 +61,9 @@ public:
   // utils
   [[nodiscard]] bool declareFunc(const std::string &name, util::Position pos);
   void enterFunc(const std::string &name);
-  void enterLogicalRhs();
+  void enterConditional();
+  auto exitConditional() -> std::vector<sym::ValuePtr>;
+  void joinInitializations(const std::unordered_map<sym::ValuePtr, size_t> &counts, size_t paths);
   void exitLogicalRhs();
   [[nodiscard]] bool recordAssignment(const sym::ValuePtr &value);
   void enterBlockExpr();

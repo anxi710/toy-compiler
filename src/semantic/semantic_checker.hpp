@@ -41,6 +41,9 @@ public:
   void visit(ast::CmpExpr&);
   void visit(ast::AriExpr&);
   void visit(ast::ArrElems&);
+  void visit(ast::NamedExpr&);
+  void visit(ast::MatchArm&);
+  void visit(ast::MatchExpr&);
   void visit(ast::TupElems&);
   void visit(ast::Number&);
   void visit(ast::BracketExpr&);
@@ -54,6 +57,7 @@ public:
   void visit(ast::LoopExpr&);
 
 private:
+  int resolveVariant(const type::TypePtr &type, const std::string &variant, size_t arity, util::Position pos);
   void checkBorrows(ast::FuncDecl &func);
   void checkInit(ast::Expr &expr);
   void warnUnused(const sym::ValuePtr &binding);

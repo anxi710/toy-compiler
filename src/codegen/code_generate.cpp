@@ -229,6 +229,14 @@ CodeGenerator::emitAssign(const ir::IRQuadPtr &code)
 void
 CodeGenerator::emitMake(const ir::IRQuadPtr &code)
 {
+  const auto &type = code->dst.value->type;
+  if (type->kind == type::TypeKind::ENUM) {
+    memalloc.store(code->dst.value, code->elems[0].value);
+    if (code->elems.size() > 1) {
+      memalloc.store(code->dst.value, code->elems[1].value, payloadOffset(type));
+    }
+    return;
+  }
   // The IR builds each literal in a fresh temporary before assignment.
   int offset = 0;
   for (const auto &elem : code->elems) {
@@ -238,7 +246,6 @@ CodeGenerator::emitMake(const ir::IRQuadPtr &code)
       offset += layoutSize(elem.value->type);
     }
   }
-  const auto &type = code->dst.value->type;
   CHECK(alignUp(offset, layoutAlign(type)) == layoutSize(type), "inconsistent aggregate layout");
 }
 
@@ -256,17 +263,21 @@ CodeGenerator::emitAccess(const ir::IRQuadPtr &code)
   if (code->op == ir::IROp::INDEX && !index->isConst()) {
     memalloc.address(Register::T1, base);
     memalloc.moveTo(Register::T0, index);
-    std::println(out, "  li t6, {}", base->type->size());
-    std::println(out, "  bltu t0, t6, 3f");
-    std::println(out, "  ebreak");
-    std::println(out, "3:");
+    if (!code->unchecked) {
+      std::println(out, "  li t6, {}", base->type->size());
+      std::println(out, "  bltu t0, t6, 3f");
+      std::println(out, "  ebreak");
+      std::println(out, "3:");
+    }
     std::println(out, "  li t6, {}", size);
     std::println(out, "  mul t0, t0, t6");
     std::println(out, "  add t1, t1, t0");
   } else {
     int idx = getConstantVal(index);
     int offset = 0;
-    if (idx < 0 || idx >= base->type->size()) {
+    if (base->type->kind == type::TypeKind::ENUM) {
+      offset = idx == 0 ? 0 : payloadOffset(base->type);
+    } else if (idx < 0 || idx >= base->type->size()) {
       std::println(out, "  ebreak");
       return;
     } else if (code->op == ir::IROp::DOT) {

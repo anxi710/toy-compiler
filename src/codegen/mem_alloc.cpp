@@ -19,7 +19,8 @@ isRef(const type::TypePtr &type)
 bool
 isAggregate(const type::TypePtr &type)
 {
-  return type && (type->kind == type::TypeKind::ARRAY || type->kind == type::TypeKind::TUPLE);
+  using enum type::TypeKind;
+  return type && (type->kind == ARRAY || type->kind == TUPLE || type->kind == STRUCT || type->kind == ENUM);
 }
 
 int
@@ -28,8 +29,8 @@ layoutAlign(const type::TypePtr &type)
   if (type->kind == type::TypeKind::ARRAY) {
     return layoutAlign(type->getElemType());
   }
-  if (type->kind == type::TypeKind::TUPLE) {
-    int alignment = 1;
+  if (isAggregate(type)) {
+    int alignment = type->kind == type::TypeKind::ENUM ? 4 : 1;
     for (int i = 0; i < type->size(); ++i) {
       alignment = std::max(alignment, layoutAlign(type->getElemType(i)));
     }
@@ -48,6 +49,12 @@ checkedSize(std::int64_t bytes)
     throw std::runtime_error("Aggregate is too large for a stack frame");
   }
   return bytes;
+}
+
+int
+payloadOffset(const type::TypePtr &type)
+{
+  return alignUp(4, layoutAlign(type));
 }
 
 // The end offset includes tail padding so the next array element stays aligned.
@@ -69,7 +76,14 @@ layoutSize(const type::TypePtr &type)
   if (type->kind == type::TypeKind::ARRAY) {
     return checkedSize(std::int64_t(type->size()) * layoutSize(type->getElemType()));
   }
-  if (type->kind == type::TypeKind::TUPLE) {
+  if (type->kind == type::TypeKind::ENUM) {
+    int payload = 0;
+    for (int i = 0; i < type->size(); ++i) {
+      payload = std::max(payload, layoutSize(type->getElemType(i)));
+    }
+    return checkedSize(alignUp(std::int64_t(payloadOffset(type)) + payload, layoutAlign(type)));
+  }
+  if (type->kind == type::TypeKind::TUPLE || type->kind == type::TypeKind::STRUCT) {
     return fieldOffset(type, type->size());
   }
   return type->kind == type::TypeKind::UNIT ? 0 : layoutAlign(type);

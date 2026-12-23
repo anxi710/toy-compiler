@@ -36,22 +36,39 @@ SemanticContext::enterFunc(const std::string &name)
 }
 
 void
-SemanticContext::enterLogicalRhs()
+SemanticContext::enterConditional()
 {
   conditionalInits.emplace_back();
+}
+
+std::vector<sym::ValuePtr>
+SemanticContext::exitConditional()
+{
+  auto values = std::move(conditionalInits.back());
+  conditionalInits.pop_back();
+  for (const auto &value : values) value->init = false;
+  return values;
 }
 
 void
 SemanticContext::exitLogicalRhs()
 {
   // The RHS may be skipped, but a write there still counts for immutable bindings.
-  for (const auto &value : conditionalInits.back()) {
-    value->init = false;
-    if (!value->mut) {
+  for (const auto &value : exitConditional()) {
+    if (!value->mut) maybeAssigned.insert(value);
+  }
+}
+
+void
+SemanticContext::joinInitializations(const std::unordered_map<sym::ValuePtr, size_t> &counts, size_t paths)
+{
+  for (const auto &[value, count] : counts) {
+    if (count == paths) {
+      (void)recordAssignment(value);
+    } else if (!value->mut) {
       maybeAssigned.insert(value);
     }
   }
-  conditionalInits.pop_back();
 }
 
 bool

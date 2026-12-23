@@ -18,7 +18,7 @@
  *
  * @struct Type
  *   Abstract base class for all types. Provides interfaces for type kind, reference kind,
- *   memory size, iterability, string representation, and element access for composite types.
+ *   iterability, string representation, and element access for composite types.
  *
  * @struct AnyType
  *   Represents a type that matches any other type (used for generic or placeholder purposes).
@@ -63,7 +63,7 @@ namespace type {
 // 类型种类
 enum class TypeKind : std::uint8_t {
   I32, BOOL, UNIT, // 基础类型
-  ARRAY, TUPLE, REF,    // 复合类型
+  ARRAY, TUPLE, STRUCT, ENUM, REF,    // 复合类型
   UNKNOWN,
   ANY // 通用类型，用于匹配任意类型
 };
@@ -81,7 +81,6 @@ using  TypePtr = std::shared_ptr<Type>;
 struct Type {
   TypeKind kind;
   RefKind  ref = RefKind::NORMAL;
-  int      memory;
   bool     iterable; // 是否可迭代
 
   Type(TypeKind kind) : kind(kind) {}
@@ -98,7 +97,6 @@ struct Type {
 
 struct AnyType : Type {
   AnyType() : Type(TypeKind::ANY) {
-    memory = 0;
     iterable = false;
   }
   ~AnyType() override = default;
@@ -109,7 +107,6 @@ using AnyTypePtr = std::shared_ptr<AnyType>;
 
 struct UnknownType : Type {
   UnknownType() : Type(TypeKind::UNKNOWN) {
-    memory = 0;
     iterable = false;
   }
   ~UnknownType() override = default;
@@ -120,7 +117,6 @@ using UnknownTypePtr = std::shared_ptr<UnknownType>;
 
 struct UnitType : Type {
   UnitType() : Type(TypeKind::UNIT) {
-    memory = 0;
     iterable = false;
   }
   ~UnitType() override = default;
@@ -132,7 +128,6 @@ using UnitTypePtr = std::shared_ptr<UnitType>;
 // i32
 struct IntType : Type {
   IntType() : Type(TypeKind::I32) {
-    memory = 4;
     iterable = false;
   }
   ~IntType() override = default;
@@ -143,7 +138,6 @@ using IntTypePtr = std::shared_ptr<IntType>;
 
 struct BoolType : Type {
   BoolType() : Type(TypeKind::BOOL) {
-    memory = 1;
     iterable = false;
   }
   ~BoolType() override = default;
@@ -159,7 +153,6 @@ struct RefType : Type {
     : Type(TypeKind::REF), target(std::move(target))
   {
     ref = mut ? RefKind::MUTABLE : RefKind::IMMUTABLE;
-    memory = 8; // RV64
     iterable = false;
   }
 
@@ -176,7 +169,6 @@ struct ArrayType : Type {
   ArrayType(int size, TypePtr type) : Type(TypeKind::ARRAY),
     m_size(size), etype(std::move(type))
   {
-    memory = m_size * (etype->memory);
     iterable = true;
   }
   ~ArrayType() override = default;
@@ -196,13 +188,6 @@ struct TupleType : Type {
   TupleType(std::vector<TypePtr> types) : Type(TypeKind::TUPLE),
     m_size(types.size()), etypes(std::move(types))
   {
-    memory = std::ranges::fold_left_first(
-      etypes | std::views::transform([](const auto &type) {
-        return type->memory;
-      }),          // lazy evaluated 生成 Range
-      std::plus{}  // 折叠操作函数，std::plus{} 是一个标准函数对象！
-    ).value_or(0); // fold_left_first 返回的是一个 optional, 因为 etypes 可能为空
-                   // 如果使用的是 fold_left 并指定了 accumulator 初始累积值，则不需要 optional
     iterable = false;
   }
   ~TupleType() override = default;
@@ -226,5 +211,29 @@ struct TupleType : Type {
   int size() override { return m_size; }
 };
 using TupleTypePtr = std::shared_ptr<TupleType>;
+
+// The context owns interned types. Weak member links allow recursive references.
+// Struct members are fields. Enum members are unit or tuple payload types.
+struct NamedType : Type {
+  struct Member {
+    std::string name;
+    std::weak_ptr<Type> type;
+  };
+  std::string name;
+  std::vector<Member> members;
+
+  explicit NamedType(std::string name) : Type(TypeKind::UNKNOWN), name(std::move(name)) {
+    iterable = false;
+  }
+
+  std::string str() const override { return name; }
+  int size() override { return members.size(); }
+  TypePtr getElemType(int i) override { return members.at(i).type.lock(); }
+
+  int index(const std::string &field) const {
+    auto it = std::ranges::find(members, field, &Member::name);
+    return it == members.end() ? -1 : it - members.begin();
+  }
+};
 
 } // namespace type

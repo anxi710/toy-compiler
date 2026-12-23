@@ -24,6 +24,9 @@ namespace lex {
   _(RETURN)     \
   _(MUT)        \
   _(FN)         \
+  _(STRUCT)     \
+  _(ENUM)       \
+  _(MATCH)      \
   _(FOR)        \
   _(IN)         \
   _(LOOP)       \
@@ -40,6 +43,8 @@ namespace lex {
   _(RBRACK)     \
   _(SEMICOLON)  \
   _(COLON)      \
+  _(COLONCOLON) \
+  _(FAT_ARROW)  \
   _(COMMA)      \
   _(PLUS)       \
   _(ASSIGN)     \

@@ -44,6 +44,15 @@ typedef struct { int x; const int *p; } Tagged;
 typedef struct { int v[3]; } Three;
 typedef struct { int v[4]; } Four;
 typedef struct { int v[5]; } Five;
+typedef struct { int tag; } Color;
+typedef struct { int tag; union { int n; Pair p; } data; } Message;
+typedef struct { int tag; union { int n; Tagged t; } data; } Wide;
+extern Pair named_pair(Pair);
+extern Tagged named_tagged(Tagged);
+extern Five named_five(Five);
+extern Color next_color(Color);
+extern Message message(Message);
+extern Wide wide(Wide, const int *);
 extern One single(One);
 extern Two twice(Two);
 extern Pair swap_pair(Pair);
@@ -67,7 +76,18 @@ int probe(void) {
     Three f = split(1, 2, 3, 4, 5, 6, 7, (Three){{8, 9, -10}}, e, 11);
     Five g = large((Five){{-1, 2, 3, 4, 5}}, 6);
     Four h = outbound(&val);
-    return a.x == -8 && b.v[0] == -2 && b.v[1] == 38
+    Pair i = named_pair((Pair){7, -9});
+    Tagged j = named_tagged((Tagged){-4, &val});
+    Five k = named_five((Five){{11, 12, 13, 14, 15}});
+    Color l = next_color((Color){1});
+    Message m = message((Message){1, {.p = {17, -20}}});
+    Wide n = wide((Wide){1, {.n = -7}}, &val);
+    Wide o = wide(n, &val);
+    return i.x == -9 && i.y == 7 && j.x == 33 && j.p == &val
+        && k.v[0] == 11 && k.v[4] == 26 && l.tag == 0
+        && m.tag == 0 && m.data.n == -3 && n.tag == 2 && n.data.t.x == -7
+        && n.data.t.p == &val && o.tag == 1 && o.data.n == 30
+        && a.x == -8 && b.v[0] == -2 && b.v[1] == 38
         && c.x == -21 && c.y == 13 && d.x == 42 && d.p == &val
         && e.v[0] == -8 && e.v[1] == 7 && e.v[2] == 4 && e.v[3] == -3
         && f.v[0] == 36 && f.v[1] == 1 && f.v[2] == -2
@@ -97,6 +117,28 @@ def cases():
 
     if cc := c_compiler():
         yield Case("C interop", """
+            struct Pair { x:i32, y:i32 }
+            struct Tagged { x:i32, p:&i32 }
+            struct Five { v:[i32;5] }
+            fn named_pair(p:Pair) -> Pair { Pair { y:p.x, x:p.y } }
+            fn named_tagged(t:Tagged) -> Tagged { Tagged { p:t.p, x:t.x + *t.p } }
+            fn named_five(mut f:Five) -> Five { f.v[4] = f.v[0] + f.v[4]; f }
+            enum Color { Red, Blue }
+            fn next_color(c:Color) -> Color {
+                match c { Color::Red => Color::Blue, Color::Blue => Color::Red }
+            }
+            enum Message { N(i32), P(i32,i32) }
+            fn message(m:Message) -> Message {
+                match m { Message::P(x,y) => Message::N(x+y), Message::N(n) => Message::P(0,n) }
+            }
+            enum Wide { Empty, N(i32), T(i32,&i32) }
+            fn wide(w:Wide, p:&i32) -> Wide {
+                match w {
+                    Wide::Empty => Wide::Empty,
+                    Wide::N(n) => Wide::T(n,p),
+                    Wide::T(x,q) => Wide::N(x + *q),
+                }
+            }
             fn single(a:(i32,)) -> (i32,) { (a.0 + 1,) }
             fn twice(a:[i32;2]) -> [i32;2] { [a[0] * 2, a[1] * 2] }
             fn swap_pair(p:(i32,i32)) -> (i32,i32) { (p.1, p.0) }
@@ -409,6 +451,103 @@ def cases():
                 sum
             }}""", expected, (3, 7))
 
+    yield Case("struct places and snapshot", """
+        fn probe(i:i32) -> i32 {
+            let mut a = [(Box { p: Pair { y:4, x:3, } },), (Box { p: Pair { x:1, y:2 } },)];
+            let r = &mut a[i].0.p.y;
+            *r = *r + 5;
+            bump(&mut a[0].0);
+            let mut items = [a[0].0, a[1].0];
+            let mut n = 0;
+            for mut v in items {
+                items[1].p.y = 100;
+                v.p.x = v.p.x * 10;
+                n = n + v.p.x + v.p.y;
+            }
+            let q = &items[0].p.x;
+            n + *q
+        }
+        struct Box { p:Pair }
+        fn bump(b:&mut Box) { (*b).p.x = (*b).p.x + 1; }
+        struct Pair { x:i32, y:i32 }
+        """, 65, (1,))
+    yield Case("struct initialization order", """
+        struct S { a:i32, b:i32 }
+        fn probe(mut n:i32) -> i32 {
+            let s = S { b:n, a:{ n = 7; n } };
+            s.a * 10 + s.b
+        }""", 73, (3,))
+    yield Case("nested enum iteration", """
+        fn score(e:E) -> i32 {
+            match e {
+                E::Empty => return 1,
+                E::One(x) => x,
+                E::Two(mut x, _) => { let p = &mut x; *p = *p + 3; x }
+            }
+        }
+        struct Row { data:(i32, E) }
+        fn probe() -> i32 {
+            let a = [Row { data:(2,E::Empty) }, Row { data:(3,E::One(5)) },
+                     Row { data:(4,E::Two(7,9)) }];
+            let mut n = 0;
+            for r in a { n = n + r.data.0 * score(r.data.1); }
+            n
+        }
+        enum E { Empty, One(i32), Two(i32,i32), }
+        """, 57)
+    yield Case("enum array and reference", """
+        enum E { Empty, Ref(&i32), Number(i32) }
+        fn read(e:&E) -> i32 {
+            match *e { E::Ref(x) => *x, E::Number(x) => x, _ => 0 }
+        }
+        fn set(e:&mut E) { *e = E::Number(5); }
+        fn probe(i:i32) -> i32 {
+            let mut a = [E::Empty, E::Ref(&i)];
+            set(&mut a[0]);
+            read(&a[0]) * 10 + read(&a[1])
+        }""", 54, (4,))
+    yield Case("unit enum stride", """
+        enum Bit { Off, On }
+        fn probe() -> [Bit;3] { [Bit::On, Bit::Off, Bit::On] }
+        """, (1, 0, 1))
+    yield Case("padded aggregate payload", """
+        struct Data { p:&i32, n:i32 }
+        enum State { Empty, Full(Data,i32) }
+        fn wrap(d:Data) -> State { State::Full(d, 9) }
+        fn probe(i:i32) -> i32 {
+            let a = [State::Empty, wrap(Data { n:2, p:&i })];
+            match a[1] { State::Full(d, n) => *d.p * d.n + n, _ => 0 }
+        }""", 17, (4,))
+    yield Case("match once and scoped bindings", """
+        enum E { A(i32), B(i32) }
+        fn take(r:&mut i32) -> E { *r = *r + 1; E::B(*r) }
+        fn probe() -> i32 {
+            let mut x = 3;
+            let y = match take(&mut x) { E::A(x) => x, E::B(mut x) => { x = 8; x } };
+            x * 10 + y
+        }""", 48)
+    for value, result in [(-1, 11), (0, 12), (1, 23), (-2147483648, 14)]:
+        yield Case(f"literal match {value}", """
+            fn probe(i:i32) -> i32 {
+                let n = match i { -1 => 1, 0 => 2, -2147483648 => 4, _ => 3, };
+                n + match i > 0 { true => { 20 } false => { 10 } }
+            }""", result, (value,))
+    for flag, result in [(0, 13), (1, 6)]:
+        yield Case(f"diverging match arms {flag}", """
+            fn probe(b:bool) -> i32 {
+                loop {
+                    let x = match b { true => break 6, false => 3 };
+                    match x { 3 => return 10 + x, _ => break 0 }
+                }
+            }""", result, (flag,))
+    yield Case("struct dynamic bounds", """
+        struct S { n:i32 }
+        fn probe(i:i32) -> i32 {
+            let mut n = 0;
+            let a = [S { n:2 }, S { n:3 }];
+            for v in a { n = n + v.n + a[i].n; }
+            n
+        }""", TRAP, (2,))
     yield Case("constant bounds", "fn probe() -> i32 { let a = [1, 2]; a[2] }", TRAP)
     for index in (2, -1):
         yield Case(f"dynamic bounds {index}", """

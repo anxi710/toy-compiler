@@ -15,7 +15,8 @@ containedRef(const type::TypePtr &type)
   if (type::TypeFactory::isArray(type)) {
     return containedRef(type->getElemType());
   }
-  if (!type::TypeFactory::isTuple(type)) {
+  if (!type::TypeFactory::isTuple(type) && type->kind != type::TypeKind::STRUCT
+      && type->kind != type::TypeKind::ENUM) {
     return type->ref;
   }
   auto result = type::RefKind::NORMAL;
@@ -45,6 +46,7 @@ class BorrowChecker : public ast::BaseVisitor {
   struct Binding {
     int depth;
     int contents;
+    bool payload = false;
   };
   SemanticContext &ctx;
   err::ErrReporter &reporter;
@@ -133,7 +135,7 @@ private:
       }
     }
 
-    auto [local, contents] = root->formal ? Binding{1, 0} : locals.at(root);
+    auto [local, contents, payload] = root->formal ? Binding{1, 0} : locals.at(root);
     if (access == Access::WRITE) {
       if (!indirect) {
         writeDepth = contents;
@@ -144,6 +146,16 @@ private:
       return;
     }
     int source = indirect || access == Access::COPY ? contents : local;
+    // A reference copied out of a temporary variant can outlive the match.
+    if (payload && (indirect || access == Access::COPY) && destination != local - 1) {
+      for (size_t i = loans.size(); i > 0; --i) {
+        auto loan = loans[i - 1];
+        if (loan.end == local - 1) {
+          loan.end = destination;
+          loans.push_back(loan);
+        }
+      }
+    }
     origin = std::max(origin, source);
     if (source > destination) {
       reporter.report(err::SemErrType::DANGLING_REF,
@@ -257,6 +269,34 @@ private:
     for (auto &elem : expr.elems) {
       value(elem, destination, expected->getElemType());
     }
+  }
+  void visit(ast::NamedExpr &expr) override {
+    auto fields = expr.type.type;
+    if (expr.tag >= 0) fields = fields->getElemType(expr.tag);
+    for (auto &field : expr.fields) {
+      value(field.value, destination, fields->getElemType(field.index));
+    }
+  }
+  void visit(ast::MatchExpr &expr) override {
+    // Payload copies inherit the source lifetime. The bindings themselves are arm-local.
+    ++depth;
+    auto saved = std::exchange(origin, 0);
+    value(expr.scrutinee, depth);
+    int contents = std::exchange(origin, saved);
+    auto before = loans.size();
+    std::vector<Loan> escaped;
+    for (auto &arm : expr.arms) {
+      ++depth;
+      for (auto &binding : arm.bindings) {
+        if (binding.symbol) locals[binding.symbol] = {depth, binding.mut ? depth : contents, true};
+      }
+      value(arm.body, destination, expected);
+      leaveScope();
+      escaped.insert(escaped.end(), loans.begin() + before, loans.end());
+      loans.resize(before);
+    }
+    loans.append_range(escaped);
+    leaveScope();
   }
   void visit(ast::TupElems &expr) override {
     for (size_t i = 0; i < expr.elems.size(); ++i) {

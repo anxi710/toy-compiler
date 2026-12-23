@@ -23,6 +23,9 @@ public:
     // 初始化关键字表
     this->keytab.addKeyword("if",       TokenType::IF);
     this->keytab.addKeyword("fn",       TokenType::FN);
+    this->keytab.addKeyword("struct",   TokenType::STRUCT);
+    this->keytab.addKeyword("enum",     TokenType::ENUM);
+    this->keytab.addKeyword("match",    TokenType::MATCH);
     this->keytab.addKeyword("in",       TokenType::IN);
     this->keytab.addKeyword("i32",      TokenType::I32);
     this->keytab.addKeyword("bool",     TokenType::BOOL);

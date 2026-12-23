@@ -9,7 +9,7 @@
  * the structure of the source program.
  *
  * The parser supports parsing of:
- *   - Programs consisting of function declarations
+ *   - Programs consisting of function, struct and enum declarations
  *   - Function headers and bodies
  *   - Variable declarations (including mutability and type annotations)
  *   - Expressions (arithmetic, assignment, control flow, etc.)
@@ -68,12 +68,9 @@ Parser::nextToken()
 void
 Parser::advance()
 {
-  // look ahead 是通过调用 next token
-  // 获取下一个 token 实现的，因此需要检查 la 是否有值
-  // 若有值直接调用 nextToken() 获取到的是下一个的下一个
-  if (la.has_value()) {
-    cur = la.value();
-    la.reset(); // 清除 la 中的值
+  if (!la.empty()) {
+    cur = std::move(la.front());
+    la.pop_front();
   } else {
     cur = nextToken();
   }
@@ -122,13 +119,10 @@ Parser::check(TokenType type) const
  * @return 是否是指定类型
  */
 bool
-Parser::checkAhead(TokenType type)
+Parser::checkAhead(TokenType type, size_t distance)
 {
-  // 向前看一个 token，如果 la 已经有值则无需获取！
-  if (!la.has_value()) {
-    la = nextToken();
-  }
-  return la.has_value() && la.value().type == type;
+  while (la.size() < distance) la.push_back(nextToken());
+  return la[distance - 1].type == type;
 }
 
 void
@@ -166,11 +160,17 @@ Parser::parseInt()
   return value;
 }
 
+bool
+Parser::atItem() const
+{
+  return check(TokenType::FN) || check(TokenType::STRUCT) || check(TokenType::ENUM);
+}
+
 void
 Parser::synchronizeStmt()
 {
-  // Leave the closing brace for the block and a new function for the item pass.
-  while (!check(TokenType::END) && !check(TokenType::RBRACE) && !check(TokenType::FN)) {
+  // Leave the closing brace for the block and the next declaration for the item pass.
+  while (!check(TokenType::END) && !check(TokenType::RBRACE) && !atItem()) {
     if (match(TokenType::SEMICOLON)) return;
     advance();
   }
@@ -179,7 +179,7 @@ Parser::synchronizeStmt()
 void
 Parser::synchronizeItem()
 {
-  while (!check(TokenType::END) && !check(TokenType::FN)) {
+  while (!check(TokenType::END) && !atItem()) {
     advance();
   }
 }
@@ -192,7 +192,7 @@ ast::ProgPtr
 Parser::parseProgram() try
 {
   advance();
-  // Prog -> (FuncDecl)*
+  // Prog -> (FuncDecl | StructDecl | EnumDecl)*
 
   // Body parsing also checks types and emits IR, so collect every signature first.
   struct PendingFunction {
@@ -204,6 +204,10 @@ Parser::parseProgram() try
   while (!check(TokenType::END)) {
     try {
       auto pos = cur.pos;
+      if (check(TokenType::STRUCT) || check(TokenType::ENUM)) {
+        parseTypeDecl();
+        continue;
+      }
       auto header = parseFuncHeaderDecl();
       if (!header) return nullptr; // duplicate definition
       auto body = cur.pos;
@@ -211,7 +215,7 @@ Parser::parseProgram() try
       functions.push_back({pos, header, body});
       // A missing closing brace is diagnosed when parsing this body below.
       int depth = 1;
-      while (depth && !check(TokenType::END) && !check(TokenType::FN)) {
+      while (depth && !check(TokenType::END) && !atItem()) {
         if (check(TokenType::LBRACE)) ++depth;
         if (check(TokenType::RBRACE)) --depth;
         advance();
@@ -221,10 +225,12 @@ Parser::parseProgram() try
     }
   }
 
+  validateTypes();
+  parsingBodies = true;
   std::vector<ast::DeclPtr> decls;
   for (const auto &[pos, header, body] : functions) {
     lexer.reset(body);
-    la.reset();
+    la.clear();
     advance();
     builder.ctx->enterFunc(header->name);
     scope_exit leave([this] { builder.ctx->exitScope(); });
@@ -328,6 +334,11 @@ Parser::parseFuncHeaderDecl()
   }
 
   // Publish only complete signatures. A later body may call this function.
+  if (types.contains(funcname) && types.at(funcname).type->kind != type::TypeKind::UNKNOWN) {
+    reporter.report(err::SemErrType::DUPLICATE_TYPE,
+      std::format("'{}' 已定义为类型", funcname), declpos, "global");
+    return nullptr;
+  }
   if (!builder.ctx->declareFunc(funcname, declpos)) {
     reporter.report(
       err::SemErrType::DUPLICATE_FUNC,
@@ -366,6 +377,94 @@ Parser::parseArg()
   return arg;
 }
 
+std::shared_ptr<type::NamedType>
+Parser::namedType(const std::string &name, util::Position pos)
+{
+  auto &entry = types[name];
+  if (!entry.type) {
+    entry = {std::make_shared<type::NamedType>(name), pos};
+    if (parsingBodies) {
+      reporter.report(err::SemErrType::UNKNOWN_TYPE,
+        std::format("类型 '{}' 未定义", name), pos, builder.ctx->getCurScopeName());
+    }
+  }
+  return entry.type;
+}
+
+void
+Parser::parseTypeDecl()
+{
+  bool isEnum = check(TokenType::ENUM);
+  advance();
+  auto [name, pos] = parseID();
+  if (builder.ctx->lookupFunc(name)
+      || (types.contains(name) && types.at(name).type->kind != type::TypeKind::UNKNOWN)) {
+    reporter.report(err::SemErrType::DUPLICATE_TYPE,
+      std::format("'{}' 已定义", name), pos, "global");
+    throw ParseError{};
+  }
+
+  auto type = namedType(name, pos);
+  types.at(name).pos = pos;
+  type->kind = isEnum ? type::TypeKind::ENUM : type::TypeKind::STRUCT;
+  consume(TokenType::LBRACE, "Expect '{'");
+  if (isEnum && check(TokenType::RBRACE)) unexpected("Expect a variant");
+  while (!check(TokenType::RBRACE)) {
+    auto [field, where] = parseID();
+    if (type->index(field) >= 0) {
+      reporter.report(isEnum ? err::SemErrType::DUPLICATE_VARIANT : err::SemErrType::DUPLICATE_FIELD,
+        std::format("'{}' 在 {} 中重复定义", field, name), where, "global");
+    }
+    auto member = type::TypeFactory::UNIT_TYPE;
+    if (!isEnum) {
+      consume(TokenType::COLON, "Expect ':'");
+      member = parseType().type;
+    } else if (match(TokenType::LPAREN)) {
+      std::vector<type::TypePtr> fields;
+      do {
+        fields.push_back(parseType().type);
+      } while (match(TokenType::COMMA) && !check(TokenType::RPAREN));
+      consume(TokenType::RPAREN, "Expect ')'");
+      member = builder.ctx->produceTupType(std::move(fields));
+    }
+    type->members.push_back({field, member});
+    if (!match(TokenType::COMMA)) break;
+  }
+  consume(TokenType::RBRACE, "Expect '}'");
+}
+
+void
+Parser::validateTypes()
+{
+  // References end a by-value path. Arrays and variant tuples do not.
+  using enum type::TypeKind;
+  std::unordered_set<type::TypePtr> active, done;
+  auto cyclic = [&](this auto &visit, const type::TypePtr &t) -> bool {
+    if (done.contains(t)) return false;
+    if (!active.insert(t).second) return true;
+    if (t->kind == ARRAY) {
+      if (visit(t->getElemType())) return true;
+    } else if (t->kind == TUPLE || t->kind == STRUCT || t->kind == ENUM) {
+      for (int i = 0; i < t->size(); ++i) {
+        if (visit(t->getElemType(i))) return true;
+      }
+    }
+    active.erase(t);
+    done.insert(t);
+    return false;
+  };
+  for (const auto &[name, entry] : types) {
+    if (entry.type->kind == UNKNOWN) {
+      reporter.report(err::SemErrType::UNKNOWN_TYPE,
+        std::format("类型 '{}' 未定义", name), entry.pos, "global");
+    } else if (cyclic(entry.type)) {
+      reporter.report(err::SemErrType::RECURSIVE_TYPE,
+        std::format("类型 '{}' 按值包含递归类型", name), entry.pos, "global");
+      return;
+    }
+  }
+}
+
 /**
  * @brief  解析类型
  * @return 解析到的 ast::Type 结点
@@ -386,6 +485,11 @@ Parser::parseType()
     return type;
   }
 
+  if (check(TokenType::ID)) {
+    auto [name, pos] = parseID();
+    type.type = namedType(name, pos);
+    return type;
+  }
   if (match(TokenType::I32)) {
     type.type = type::TypeFactory::INT_TYPE;
     return type;
@@ -470,7 +574,7 @@ Parser::parseStmtBlockExpr()
 
   // (stmt)*
   std::vector<ast::StmtPtr> stmts;
-  while (!check(TokenType::RBRACE) && !check(TokenType::END) && !check(TokenType::FN)) {
+  while (!check(TokenType::RBRACE) && !check(TokenType::END) && !atItem()) {
     try {
       stmts.push_back(parseStmt());
     } catch (const ParseError &) {
@@ -629,6 +733,7 @@ Parser::parseExpr()
       expr->is_ctlflow = true;
       return expr;
     }
+    case TokenType::MATCH:
     case TokenType::ID:
     case TokenType::AMP:
     case TokenType::ANDAND:
@@ -666,7 +771,7 @@ Parser::parseRetExpr()
   consume(TokenType::RETURN, "Expect 'return'");
 
   std::optional<ast::ExprPtr> retval = std::nullopt;
-  if (!check(TokenType::SEMICOLON) && !check(TokenType::RBRACE)) {
+  if (!check(TokenType::SEMICOLON) && !check(TokenType::RBRACE) && !check(TokenType::COMMA)) {
     retval = parseExpr();
   }
 
@@ -689,7 +794,7 @@ Parser::parseBreakExpr()
   consume(TokenType::BREAK, "Expect 'break'");
 
   std::optional<ast::ExprPtr> retval = std::nullopt;
-  if (!check(TokenType::RBRACE) && !check(TokenType::SEMICOLON)) {
+  if (!check(TokenType::RBRACE) && !check(TokenType::SEMICOLON) && !check(TokenType::COMMA)) {
     retval = parseExpr();
   }
 
@@ -771,6 +876,13 @@ Parser::parseTupAcc(ast::ExprPtr val)
 
   // Number -> <NUM>
   util::Position idxpos = cur.pos;
+  if (check(TokenType::ID)) {
+    auto access = std::make_shared<ast::TupAcc>(val, nullptr);
+    access->pos = pos;
+    access->field = parseID().first;
+    builder.build(*access);
+    return access;
+  }
   auto idx = std::make_shared<ast::Number>(parseInt());
   idx->pos = idxpos;
   builder.build(*idx);
@@ -832,7 +944,7 @@ Parser::parseLogicalExpr(ast::LogicalExpr::Op op)
     auto pos = cur.pos;
     advance();
     auto rhs = [&] {
-      builder.ctx->enterLogicalRhs();
+      builder.ctx->enterConditional();
       scope_exit leave([this] { builder.ctx->exitLogicalRhs(); });
       return operand();
     }();
@@ -1092,6 +1204,7 @@ Parser::parseTupElems()
 ast::ExprPtr
 Parser::parseElement()
 {
+  if (check(TokenType::MATCH)) return parseMatchExpr();
   if (check(TokenType::LBRACE)) {
     return parseExpr();
   }
@@ -1125,10 +1238,109 @@ Parser::parseElement()
 
   // Value -> BracketExpr | CallExpr | Variable
   auto [name, varpos] = parseID();
+  // A field colon distinguishes a literal from a condition followed by a block.
+  if (check(TokenType::COLONCOLON) || (check(TokenType::LBRACE)
+      && ((checkAhead(TokenType::ID) && checkAhead(TokenType::COLON, 2))
+          || (types.contains(name) && !builder.ctx->lookupVal(name))))) {
+    return parseNamedExpr(name, varpos);
+  }
   auto var = std::make_shared<ast::Variable>(name);
   var->pos = varpos;
   builder.build(*var);
   return var;
+}
+
+ast::ExprPtr
+Parser::parseNamedExpr(const std::string &name, util::Position pos)
+{
+  auto expr = std::make_shared<ast::NamedExpr>();
+  expr->pos = pos;
+  expr->type.type = namedType(name, pos);
+  if (match(TokenType::COLONCOLON)) {
+    expr->variant = parseID().first;
+    if (match(TokenType::LPAREN)) {
+      do {
+        int i = expr->fields.size();
+        expr->fields.push_back({{}, parseExpr(), i});
+      } while (match(TokenType::COMMA) && !check(TokenType::RPAREN));
+      consume(TokenType::RPAREN, "Expect ')'");
+    }
+  } else {
+    consume(TokenType::LBRACE, "Expect '{'");
+    while (!check(TokenType::RBRACE)) {
+      auto field = parseID().first;
+      consume(TokenType::COLON, "Expect ':'");
+      expr->fields.push_back({field, parseExpr(), -1});
+      if (!match(TokenType::COMMA)) break;
+    }
+    consume(TokenType::RBRACE, "Expect '}'");
+  }
+  builder.build(*expr);
+  return expr;
+}
+
+ast::MatchArm
+Parser::parsePattern()
+{
+  ast::MatchArm arm;
+  arm.pos = cur.pos;
+  if (check(TokenType::TRUE) || check(TokenType::FALSE)) {
+    arm.pattern = type::TypeFactory::BOOL_TYPE;
+    arm.value = check(TokenType::TRUE);
+    advance();
+  } else if (check(TokenType::INT) || check(TokenType::MINUS)) {
+    arm.pattern = type::TypeFactory::INT_TYPE;
+    if (match(TokenType::MINUS)) cur.value.insert(cur.value.begin(), '-');
+    arm.value = parseInt();
+  } else {
+    auto [name, pos] = parseID();
+    if (name == "_") return arm;
+    arm.pattern = namedType(name, pos);
+    consume(TokenType::COLONCOLON, "Expect '::'");
+    arm.variant = parseID().first;
+    if (match(TokenType::LPAREN)) {
+      do {
+        if (check(TokenType::MUT) && checkAhead(TokenType::ID) && la.front().value == "_") {
+          unexpected("Expect a binding name after 'mut'");
+        }
+        auto [mut, id, where] = parseInnerVarDecl();
+        arm.bindings.push_back({id, mut, where, nullptr});
+      } while (match(TokenType::COMMA) && !check(TokenType::RPAREN));
+      consume(TokenType::RPAREN, "Expect ')'");
+    }
+  }
+  return arm;
+}
+
+ast::ExprPtr
+Parser::parseMatchExpr()
+{
+  auto expr = std::make_shared<ast::MatchExpr>();
+  expr->pos = cur.pos;
+  expr->is_ctlflow = true;
+  consume(TokenType::MATCH, "Expect 'match'");
+  expr->scrutinee = parseExpr();
+  consume(TokenType::LBRACE, "Expect '{'");
+  while (!check(TokenType::RBRACE)) {
+    auto arm = parsePattern();
+    consume(TokenType::FAT_ARROW, "Expect '=>'");
+    builder.ctx->enterBlockExpr();
+    scope_exit leave([this] { builder.ctx->exitScope(); });
+    builder.build(arm);
+    bool block = check(TokenType::LBRACE);
+    builder.ctx->enterConditional();
+    {
+      scope_exit finish([&] { arm.initialized = builder.ctx->exitConditional(); });
+      arm.body = parseExpr();
+    }
+    expr->arms.push_back(std::move(arm));
+    if (!match(TokenType::COMMA) && !block && !check(TokenType::RBRACE)) {
+      unexpected("Expect ','");
+    }
+  }
+  advance();
+  builder.build(*expr);
+  return expr;
 }
 
 ast::CallExprPtr
