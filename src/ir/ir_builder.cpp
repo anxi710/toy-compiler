@@ -529,6 +529,84 @@ IRBuilder::visit(ast::ArrElems &aelems)
 }
 
 void
+IRBuilder::visit(ast::NamedExpr &expr)
+{
+  auto &code = expr.ircode;
+  std::vector<Operand> elems(expr.fields.size());
+  for (const auto &[name, value, index] : expr.fields) {
+    code.append_range(value->ircode);
+    auto src = value->symbol;
+    // Evaluate in source order before a later initializer can change a local.
+    if (src && src->kind == sym::Value::Kind::LOCAL && src->mut) {
+      auto copy = ctx.produceTemp(value->pos, src->type);
+      code.push_back(QuadFactory::makeAssign(src, copy));
+      src = copy;
+    }
+    elems[index] = Operand{src};
+  }
+  if (expr.tag >= 0) {
+    std::vector<Operand> tagged{Operand{ctx.declareConst(expr.tag, expr.pos)}};
+    if (!elems.empty()) {
+      auto payload = ctx.produceTemp(expr.pos, expr.type.type->getElemType(expr.tag));
+      code.push_back(QuadFactory::makeElems(IROp::MAKE_TUP, std::move(elems), payload));
+      tagged.emplace_back(payload);
+    }
+    elems = std::move(tagged);
+  }
+  expr.symbol = ctx.produceTemp(expr.pos, expr.type.type);
+  code.push_back(QuadFactory::makeElems(IROp::MAKE_TUP, std::move(elems), expr.symbol));
+}
+
+void
+IRBuilder::visit(ast::MatchExpr &expr)
+{
+  auto prefix = std::format(".Lmatch{}.", nextMatchLabel++);
+  auto &code = expr.ircode;
+  code = expr.scrutinee->ircode;
+  auto subject = expr.scrutinee->symbol;
+  auto key = subject;
+  auto project = [&](const sym::ValuePtr &base, int index, const sym::ValuePtr &dst) {
+    code.push_back(QuadFactory::makeAcc(IROp::DOT, base, ctx.declareConst(index, expr.pos), dst));
+  };
+  if (expr.scrutinee->type.type->kind == type::TypeKind::ENUM) {
+    key = ctx.produceTemp(expr.pos, type::TypeFactory::INT_TYPE);
+    project(subject, 0, key);
+  }
+  if (expr.type.type != type::TypeFactory::UNIT_TYPE && expr.type.type != type::TypeFactory::ANY_TYPE) {
+    expr.symbol = ctx.produceTemp(expr.pos, expr.type.type);
+  }
+
+  for (const auto &[i, arm] : std::views::enumerate(expr.arms)) {
+    // Exhaustiveness makes the last arm unconditional.
+    bool last = &arm == &expr.arms.back();
+    auto next = prefix + std::to_string(i);
+    if (!last) {
+      auto literal = arm.pattern == type::TypeFactory::BOOL_TYPE
+        ? ctx.declareConst(arm.value != 0, arm.pos) : ctx.declareConst(arm.value, arm.pos);
+      auto equal = ctx.produceTemp(arm.pos, type::TypeFactory::BOOL_TYPE);
+      code.push_back(QuadFactory::makeOperation(IROp::EQ, key, literal, equal));
+      code.push_back(QuadFactory::makeBeqz(equal, next));
+    }
+    if (!arm.bindings.empty()) {
+      auto payload = ctx.produceTemp(arm.pos, arm.pattern->getElemType(arm.value));
+      project(subject, 1, payload);
+      for (auto [j, binding] : std::views::enumerate(arm.bindings)) {
+        if (binding.symbol) project(payload, j, binding.symbol);
+      }
+    }
+    code.append_range(arm.body->ircode);
+    if (!arm.diverges) {
+      if (expr.symbol) code.push_back(QuadFactory::makeAssign(arm.body->symbol, expr.symbol));
+      if (!last) code.push_back(QuadFactory::makeGoto(prefix + "end"));
+    }
+    if (!last) code.push_back(QuadFactory::makeLabel(next));
+  }
+  if (expr.type.type != type::TypeFactory::ANY_TYPE) {
+    code.push_back(QuadFactory::makeLabel(prefix + "end"));
+  }
+}
+
+void
 IRBuilder::visit(ast::TupElems &telems)
 {
   auto codes = extractIrcodeAndConcat(telems.elems);
@@ -803,15 +881,9 @@ IRBuilder::visit(ast::IterableVal &iter)
     )
   );
 
-  codes.push_back(
-    QuadFactory::makeOperation(
-      IROp::INDEX,
-      array,
-      index,
-      for_it
-    )
-  );
-
+  auto access = QuadFactory::makeAcc(IROp::INDEX, array, index, for_it);
+  access->unchecked = true;
+  codes.push_back(access);
   iter.ircode = std::move(codes);
 }
 

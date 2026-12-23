@@ -17,6 +17,8 @@
  */
 #pragma once
 
+#include <deque>
+#include <unordered_map>
 #include <optional>
 
 #include "ast.hpp"
@@ -45,7 +47,7 @@ namespace par {
 ///
 /// Member Variables:
 ///   - cur: The current token.
-///   - la: Optional lookahead token.
+///   - la: Buffered lookahead tokens.
 ///   - lexer: Reference to the token source.
 ///   - builder: Reference to the semantic IR builder.
 ///   - reporter: Reference to the error reporter.
@@ -65,9 +67,16 @@ private:
   bool match(lex::TokenType type);
   bool matchAmp();
   bool check(lex::TokenType type) const;
-  bool checkAhead(lex::TokenType type);
+  bool checkAhead(lex::TokenType type, size_t distance = 1);
   [[noreturn]] void unexpected(const std::string &msg);
   void consume(lex::TokenType type, const std::string &msg);
+  bool atItem() const;
+  void parseTypeDecl();
+  auto namedType(const std::string &name, util::Position pos) -> std::shared_ptr<type::NamedType>;
+  void validateTypes();
+  auto parseNamedExpr(const std::string &name, util::Position pos) -> ast::ExprPtr;
+  auto parseMatchExpr() -> ast::ExprPtr;
+  auto parsePattern() -> ast::MatchArm;
   void synchronizeStmt();
   void synchronizeItem();
   int parseInt();
@@ -105,8 +114,15 @@ private:
   auto parseLoopExpr() -> ast::LoopExprPtr;
 
 private:
+  struct TypeEntry {
+    std::shared_ptr<type::NamedType> type;
+    util::Position pos;
+  };
+  std::unordered_map<std::string, TypeEntry> types;
+  bool parsingBodies = false;
+
   lex::Token                cur;  // current token
-  std::optional<lex::Token> la; // look ahead token
+  std::deque<lex::Token>    la;
 
   lex::Lexer        &lexer;
   SemanticIRBuilder &builder;  // semantic ir builder

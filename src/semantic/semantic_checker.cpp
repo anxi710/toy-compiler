@@ -40,11 +40,7 @@ namespace sem {
 void
 SemanticChecker::checkInit(ast::Expr &expr)
 {
-  if (expr.symbol == nullptr) {
-    return;
-  }
-
-  if (!expr.symbol->init) {
+  if (expr.uninitialized) {
     reporter.report(
       err::SemErrType::UNINITIALIZED_VAR,
       "变量在初始化之前无法使用！",
@@ -118,7 +114,7 @@ void
 SemanticChecker::checkReturnType(const ast::Type &actual, util::Position pos)
 {
   const auto &expected = ctx.getCurFuncType();
-  if (!canCoerce(actual.type, expected)) {
+  if (actual.type != type::TypeFactory::ANY_TYPE && !canCoerce(actual.type, expected)) {
     reporter.report(
       err::SemErrType::RETTYPE_MISMATCH,
       std::format("返回类型 {} 与函数 {} 声明的 {} 不一致",
@@ -179,6 +175,7 @@ SemanticChecker::visit(ast::StmtBlockExpr &sbexpr)
   // 检查语句块中是否有 return 表达式
   ReturnChecker rchecker;
   sbexpr.accept(rchecker);
+  sbexpr.diverges = rchecker.stops();
   sbexpr.has_ret = rchecker.has_ret && !rchecker.may_break;
   sbexpr.res_mut = false;
 
@@ -387,6 +384,7 @@ SemanticChecker::visit(ast::Variable &var)
   if (auto val = ctx.lookupVal(var.name).value_or(nullptr); val) {
     var.type = ast::Type{val->type};
     var.res_mut = val->mut;
+    var.uninitialized = !val->init;
     var.symbol = val;
     ++uses[val];
   } else {
@@ -471,6 +469,22 @@ SemanticChecker::visit(ast::TupAcc &tacc)
   //   因为元组访问是通过给定 number 进行的，
   //   而不支持动态计算索引
   type::TypePtr tuple_type = tacc.base->type.type;
+  if (!tacc.field.empty()) {
+    int index = tuple_type->kind == type::TypeKind::STRUCT
+      ? static_cast<type::NamedType &>(*tuple_type).index(tacc.field) : -1;
+    if (index < 0) {
+      reporter.report(err::SemErrType::UNKNOWN_FIELD,
+        std::format("{} 没有字段 '{}'", tuple_type->str(), tacc.field), tacc.pos, ctx.getCurScopeName());
+      tacc.type.type = type::TypeFactory::ANY_TYPE;
+      return;
+    }
+    tacc.idx = std::make_shared<ast::Number>(index);
+    tacc.idx->pos = tacc.pos;
+    visit(*tacc.idx);
+    tacc.type.type = tuple_type->getElemType(index);
+    tacc.res_mut = tacc.base->res_mut;
+    return;
+  }
   if (!type::TypeFactory::isTuple(tuple_type)) {
     // 元组访问对象不是元组类型
     reporter.report(
@@ -726,6 +740,143 @@ SemanticChecker::visit(ast::ArrElems &aelems)
   aelems.type = ast::Type{ctx.produceArrType(aelems.elems.size(), type.type)};
 }
 
+int
+SemanticChecker::resolveVariant(const type::TypePtr &type, const std::string &variant,
+                               size_t arity, util::Position pos)
+{
+  int tag = type->kind == type::TypeKind::ENUM ? static_cast<type::NamedType &>(*type).index(variant) : -1;
+  if (tag < 0) {
+    reporter.report(err::SemErrType::UNKNOWN_VARIANT,
+      std::format("{} 没有成员 '{}'", type->str(), variant), pos, ctx.getCurScopeName());
+    return -1;
+  }
+  auto payload = type->getElemType(tag);
+  size_t count = payload == type::TypeFactory::UNIT_TYPE ? 0 : payload->size();
+  if (count != arity) {
+    reporter.report(err::SemErrType::ARG_CNT_MISMATCH,
+      std::format("{}::{} 需要 {} 个参数，实际为 {}", type->str(), variant, count, arity),
+      pos, ctx.getCurScopeName());
+    return -1;
+  }
+  return tag;
+}
+
+void
+SemanticChecker::visit(ast::NamedExpr &expr)
+{
+  auto fields = expr.type.type;
+  bool isStruct = expr.variant.empty();
+  if (!isStruct) {
+    expr.tag = resolveVariant(fields, expr.variant, expr.fields.size(), expr.pos);
+    if (expr.tag < 0) return;
+    fields = fields->getElemType(expr.tag);
+  } else if (fields->kind == type::TypeKind::UNKNOWN) {
+    return;
+  } else if (fields->kind != type::TypeKind::STRUCT) {
+    reporter.report(err::SemErrType::TYPE_MISMATCH,
+      std::format("{} 不是结构体", fields->str()), expr.pos, ctx.getCurScopeName());
+    return;
+  }
+
+  std::unordered_set<int> seen;
+  for (auto &[name, value, index] : expr.fields) {
+    if (value->is_var) checkInit(*value);
+    if (isStruct) {
+      index = static_cast<type::NamedType &>(*fields).index(name);
+      if (index < 0) {
+        reporter.report(err::SemErrType::UNKNOWN_FIELD,
+          std::format("{} 没有字段 '{}'", fields->str(), name), value->pos, ctx.getCurScopeName());
+        continue;
+      }
+      if (!seen.insert(index).second) {
+        reporter.report(err::SemErrType::DUPLICATE_FIELD,
+          std::format("字段 '{}' 重复初始化", name), value->pos, ctx.getCurScopeName());
+      }
+    }
+    auto expected = fields->getElemType(index);
+    if (!canCoerce(value->type.type, expected)) {
+      reporter.report(err::SemErrType::TYPE_MISMATCH,
+        std::format("期望 {}，实际为 {}", expected->str(), value->type.str()),
+        value->pos, ctx.getCurScopeName());
+    }
+  }
+  if (isStruct) {
+    for (int i = 0; i < fields->size(); ++i) {
+      if (!seen.contains(i)) {
+        reporter.report(err::SemErrType::MISSING_FIELD,
+          std::format("缺少字段 '{}'", static_cast<type::NamedType &>(*fields).members[i].name),
+          expr.pos, ctx.getCurScopeName());
+      }
+    }
+  }
+}
+
+void
+SemanticChecker::visit(ast::MatchArm &arm)
+{
+  if (arm.variant.empty()) return;
+  arm.value = resolveVariant(arm.pattern, arm.variant, arm.bindings.size(), arm.pos);
+  if (arm.value < 0) return;
+  auto payload = arm.pattern->getElemType(arm.value);
+  std::unordered_set<std::string> seen;
+  for (auto [i, binding] : std::views::enumerate(arm.bindings)) {
+    if (binding.name == "_") continue;
+    if (!seen.insert(binding.name).second) {
+      reporter.report(err::SemErrType::DUPLICATE_BINDING,
+        std::format("变量 '{}' 重复绑定", binding.name), binding.pos, ctx.getCurScopeName());
+    }
+    binding.symbol = ctx.declareVar(binding.name, binding.mut, true, payload->getElemType(i), binding.pos);
+  }
+}
+
+void
+SemanticChecker::visit(ast::MatchExpr &expr)
+{
+  if (expr.scrutinee->is_var) checkInit(*expr.scrutinee);
+  auto subject = expr.scrutinee->type.type;
+  std::unordered_set<int> seen;
+  std::unordered_map<sym::ValuePtr, size_t> initialized;
+  size_t paths = 0;
+  bool complete = false;
+  auto &result = expr.type.type;
+  result = type::TypeFactory::ANY_TYPE;
+  for (auto &arm : expr.arms) {
+    if (arm.pattern && arm.pattern != subject) {
+      reporter.report(err::SemErrType::TYPE_MISMATCH,
+        std::format("模式类型 {} 与 {} 不匹配", arm.pattern->str(), subject->str()),
+        arm.pos, ctx.getCurScopeName());
+    } else if (complete || (arm.pattern && !seen.insert(arm.value).second)) {
+      reporter.report(err::SemErrType::UNREACHABLE_PATTERN, "此模式已被覆盖", arm.pos, ctx.getCurScopeName());
+    } else {
+      complete = !arm.pattern || (subject == type::TypeFactory::BOOL_TYPE && seen.size() == 2)
+        || (subject->kind == type::TypeKind::ENUM && std::ssize(seen) == subject->size());
+    }
+    for (const auto &binding : arm.bindings) {
+      if (binding.symbol) warnUnused(binding.symbol);
+    }
+    if (arm.body->is_var) checkInit(*arm.body);
+    ReturnChecker flow;
+    arm.body->accept(flow);
+    arm.diverges = flow.stops();
+    if (arm.diverges) continue;
+    ++paths;
+    for (const auto &value : arm.initialized) ++initialized[value];
+    auto actual = arm.body->type.type;
+    if (result == type::TypeFactory::ANY_TYPE || canCoerce(result, actual)) {
+      result = actual;
+    } else if (!canCoerce(actual, result)) {
+      reporter.report(err::SemErrType::TYPE_MISMATCH,
+        std::format("match 分支期望 {}，实际为 {}", result->str(), actual->str()),
+        arm.body->pos, ctx.getCurScopeName());
+    }
+  }
+  ctx.joinInitializations(initialized, paths);
+  if (!complete) {
+    reporter.report(err::SemErrType::NON_EXHAUSTIVE_MATCH,
+      std::format("match 未覆盖 {} 的所有取值", subject->str()), expr.pos, ctx.getCurScopeName());
+  }
+}
+
 void
 SemanticChecker::visit(ast::TupElems &telems)
 {
@@ -846,34 +997,32 @@ SemanticChecker::visit(ast::IfExpr &iexpr)
   checkCondition(*iexpr.cond, iexpr.pos);
 
   ast::Type type;
-  if (!iexpr.body->has_ret) {
+  if (!iexpr.body->diverges) {
     type = iexpr.body->type;
   } else if (iexpr.elses.empty() || iexpr.elses.back()->cond.has_value()) {
     type = ast::Type{type::TypeFactory::UNIT_TYPE};
   } else if (
     auto it = std::ranges::find_if(
       iexpr.elses,
-      [](const auto &eclause) { return !eclause->body->has_ret; }
+      [](const auto &eclause) { return !eclause->body->diverges; }
     );
     it != iexpr.elses.end()
   ) {
     type = (*it)->body->type;
   } else {
-    // 如果所有分支都存在一个 return，则将其设置为 AnyType
+    // 如果所有分支都跳转，则将其设置为 AnyType
     // 因此可以尽最大可能的减少误报
     type = ast::Type{type::TypeFactory::ANY_TYPE};
   }
 
   // 检查 else if 和 else 分支的类型是否和推导的类型一致
   for (const auto &eclause : iexpr.elses) {
-    if (!eclause->body->has_ret && eclause->body->type != type
+    if (!eclause->body->diverges && eclause->body->type != type
         && !canCoerce(eclause->body->type.type, type.type)) {
       if (canCoerce(type.type, eclause->body->type.type)) {
         type = eclause->body->type;
         continue;
       }
-      // 如果分支不含 return 且该分支的类型与推导的类型不一致
-      // 则需要报错！
       reporter.report(
         err::SemErrType::TYPE_MISMATCH,
         std::format(

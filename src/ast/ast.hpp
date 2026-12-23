@@ -190,6 +190,7 @@ struct Expr : virtual Node {
   bool is_ctlflow = false; // is a control flow expression
                            // (if expression, loop expression etc.)
   bool is_var = false; // 是否是一个变量
+  bool uninitialized = false; // snapshot before later operands can assign the variable
   Type type; // value type
 
   ~Expr() override = default;
@@ -354,6 +355,7 @@ using ArrAccPtr = std::shared_ptr<ArrAcc>;
 // 元组访问
 struct TupAcc : AssignElem {
   NumberPtr idx; // 索引值
+  std::string field; // struct field, resolved to idx during type checking
 
   TupAcc(ExprPtr value, NumberPtr idx)
     : AssignElem(std::move(value)), idx(std::move(idx)) {}
@@ -380,6 +382,7 @@ using ExprStmtPtr = std::shared_ptr<ExprStmt>;
 
 // Statement Block Expression
 struct StmtBlockExpr : Expr, CRTPVisitable<StmtBlockExpr> {
+  bool diverges = false;
   bool has_ret = false; // 是否含有返回语句
   std::vector<StmtPtr> stmts; // statements
 
@@ -434,6 +437,41 @@ struct TupElems : Expr, CRTPVisitable<TupElems> {
   void accept(OOPVisitor& visitor) final;
 };
 using TupElemsPtr = std::shared_ptr<TupElems>;
+
+struct NamedExpr : Expr, CRTPVisitable<NamedExpr> {
+  struct Field {
+    std::string name;
+    ExprPtr value;
+    int index;
+  };
+  std::string variant;
+  int tag = -1;
+  std::vector<Field> fields; // source order
+  void accept(OOPVisitor &visitor) final;
+};
+
+struct MatchArm {
+  struct Binding {
+    std::string name;
+    bool mut;
+    util::Position pos;
+    sym::ValuePtr symbol;
+  };
+  util::Position pos;
+  type::TypePtr pattern; // null for _
+  std::string variant;
+  int value = 0; // literal or resolved discriminant
+  std::vector<Binding> bindings;
+  ExprPtr body;
+  std::vector<sym::ValuePtr> initialized;
+  bool diverges = false;
+};
+
+struct MatchExpr : Expr, CRTPVisitable<MatchExpr> {
+  ExprPtr scrutinee;
+  std::vector<MatchArm> arms;
+  void accept(OOPVisitor &visitor) final;
+};
 
 // Assign Expression
 struct AssignExpr : Expr, CRTPVisitable<AssignExpr> {

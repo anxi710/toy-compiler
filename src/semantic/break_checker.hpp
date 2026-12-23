@@ -26,10 +26,22 @@ public:
   void visit(ast::AssignExpr &aexpr) override;
   void visit(ast::BracketExpr &bexpr) override;
   void visit(ast::UnaryExpr &expr) override { expr.operand->accept(*this); }
+  void visit(ast::RefExpr &expr) override { expr.operand->accept(*this); }
+  void visit(ast::ArrAcc &expr) override { expr.base->accept(*this); expr.idx->accept(*this); }
+  void visit(ast::TupAcc &expr) override { expr.base->accept(*this); }
+  void visit(ast::AriExpr &expr) override { expr.lhs->accept(*this); expr.rhs->accept(*this); }
+  void visit(ast::CmpExpr &expr) override { expr.lhs->accept(*this); expr.rhs->accept(*this); }
+  void visit(ast::CallExpr &expr) override { for (auto &arg : expr.argv) arg->accept(*this); }
+  void visit(ast::ArrElems &expr) override { for (auto &e : expr.elems) e->accept(*this); }
+  void visit(ast::TupElems &expr) override { for (auto &e : expr.elems) e->accept(*this); }
   void visit(ast::LogicalExpr &expr) override {
     expr.lhs->accept(*this);
     expr.rhs->accept(*this);
   }
+  void visit(ast::NamedExpr &expr) override {
+    for (auto &field : expr.fields) field.value->accept(*this);
+  }
+  void visit(ast::MatchExpr &expr) override;
   void visit(ast::IfExpr &iexpr) override;
   void visit(ast::ElseClause &eclause) override;
 

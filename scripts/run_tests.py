@@ -23,11 +23,14 @@ ERRORS = {
 }
 
 SYNTAX_ERRORS = {
+    "malformed-struct": "struct S { x i32 }",
+    "malformed-variant": "enum E { V(i32,,bool) }",
+    "mut-wildcard": "enum E { A(i32) } fn f(e:E) { match e { E::A(mut _) => () } }",
+    "malformed-pattern": "fn f(b:bool) { match b { true -> 1, false => 2 } }",
+    "missing-arm-comma": "fn f(b:bool) { match b { true => 1 false => 2 } }",
     "missing-brace": "fn f() {",
-    "invalid-type": "fn f(x: unknown_ty) {}",
     "missing-semicolon": "fn f() { 1 2; }",
     "missing-expression": "fn f() { let a = ; }",
-    "invalid-index": "fn f() { (1, 2).x; }",
     "large-index": "fn f() { (1, 2).2147483648; }",
     "large-integer": "fn f() { 2147483648; }",
     "large-parenthesized": "fn f() { -(2147483648); }",
@@ -41,6 +44,103 @@ SYNTAX_ERRORS = {
 }
 
 FRONTEND_CASES = {
+    "invalid-type": ("fn f(x: unknown_ty) {}", "UnknownType"),
+    "invalid-index": ("fn f() { (1, 2).x; }", "UnknownField"),
+    "unknown-local-type": ("fn f() { let x: Missing; }", "UnknownType"),
+    "forward-types": ("fn f(m: Msg) -> Point { match m { Msg::At(p) => p, "
+                      "Msg::Reset => Point { y: 2, x: 1, }, } } enum Msg { Reset, At(Point), } "
+                      "fn g() -> i32 { f(Msg::At(Point { x: 3, y: 4 })).x } "
+                      "struct Point { x: i32, y: i32, }", None),
+    "duplicate-struct": ("struct S {} struct S {}", "DuplicateType"),
+    "duplicate-enum": ("enum E { A } enum E { B }", "DuplicateType"),
+    "duplicate-type": ("enum E { A } struct E {}", "DuplicateType"),
+    "struct-function": ("struct S {} fn S() {}", "DuplicateType"),
+    "function-enum": ("fn E() {} enum E { A }", "DuplicateType"),
+    "duplicate-field-decl": ("struct S { x: i32, x: bool }", "DuplicateField"),
+    "duplicate-variant": ("enum E { V, V(i32) }", "DuplicateVariant"),
+    "recursive-struct": ("struct S { next: S }", "RecursiveType"),
+    "recursive-enum": ("enum E { None, More(E) }", "RecursiveType"),
+    "recursive-nested": ("struct S { data: [(i32, E); 2] } enum E { More(S) }", "RecursiveType"),
+    "recursive-references": ("struct Node { next: Link } enum Link { Nil, More(&Node) } "
+                             "fn f(n: &Node) -> Node { Node { next: Link::More(n) } }", None),
+    "unknown-struct": ("fn f() { Missing { x:1 }; }", "UnknownType"),
+    "shadow-type": ("struct S { x:i32 } fn f(S:i32) -> S { S { x:S } }", None),
+    "field-init-order": ("struct S { x:i32, y:i32 } fn f() -> S { let mut x:i32; "
+                         "S { x:x, y:{ x=1; x } } }", "UninitializedVariable"),
+    "missing-field": ("struct S { x:i32 } fn f() { S {}; }", "MissingField"),
+    "unknown-field": ("struct S { x:i32 } fn f() { S { y:1 }; }", "UnknownField"),
+    "duplicate-field": ("struct S { x:i32 } fn f() { S { x:1, x:2 }; }", "DuplicateField"),
+    "wrong-field": ("struct S { x:i32 } fn f() { S { x:true }; }", "TypeMismatch"),
+    "unknown-projection": ("struct S { x:i32 } fn f(s:S) { s.y; }", "UnknownField"),
+    "immutable-field": ("struct S { x:i32 } fn f(s:S) { s.x = 1; }", "AssignImmutable"),
+    "shared-field": ("struct S { x:i32 } fn f(r:&S) { (*r).x = 1; }", "AssignImmutable"),
+    "wrong-field-write": ("struct S { x:i32 } fn f(mut s:S) { s.x = true; }", "AssignMismatch"),
+    "field-borrow": ("struct S { x:i32 } fn f(mut s:S) { let r = &mut s.x; *r = 1; "
+                     "let p = &s.x; *p; let t = &mut s; (*t).x = 3; }", None),
+    "field-conflict": ("struct S { x:i32 } fn f(mut s:S) { let r = &s.x; s.x = 1; *r; }",
+                       "BorrowConflict"),
+    "field-escape": ("struct S { x:&i32 } fn f() -> S { let n = 3; S { x:&n } }", "DanglingReference"),
+    "nominal": ("struct A { x:i32 } struct B { x:i32 } fn f(a:A) -> B { a }", "FuncReturnMismatch"),
+    "unknown-variant": ("enum E { A } fn f() { E::B; }", "UnknownVariant"),
+    "payload-missing": ("enum E { A(i32) } fn f() { E::A; }", "ArgMismatch"),
+    "payload-extra": ("enum E { A } fn f() { E::A(1); }", "ArgMismatch"),
+    "payload-type": ("enum E { A(i32) } fn f() { E::A(true); }", "TypeMismatch"),
+    "pattern-type": ("enum E { A } enum G { A } fn f(e:E) { match e { G::A => 1, _ => 2 }; }",
+                     "TypeMismatch"),
+    "pattern-arity": ("enum E { A(i32) } fn f(e:E) { match e { E::A => 1 }; }", "ArgMismatch"),
+    "pattern-duplicate-binding": ("enum E { A(i32,i32) } fn f(e:E) { match e { E::A(x,x) => x }; }",
+                                  "DuplicateBinding"),
+    "match-bool-type": ("fn f(b:bool) { match b { 0 => 1, _ => 2 }; }", "TypeMismatch"),
+    "match-unify": ("fn f(b:bool) { match b { true => 1, false => false }; }", "TypeMismatch"),
+    "match-empty": ("fn f(i:i32) { match i {} }", "NonExhaustiveMatch"),
+    "match-incomplete-int": ("fn f(i:i32) { match i { -1 => 1 }; }", "NonExhaustiveMatch"),
+    "match-incomplete-bool": ("fn f(b:bool) { match b { true => 1 }; }", "NonExhaustiveMatch"),
+    "match-incomplete-enum": ("enum E { A,B } fn f(e:E) { match e { E::A => 1 }; }",
+                              "NonExhaustiveMatch"),
+    "pattern-repeat": ("fn f(i:i32) { match i { -1 => 1, -1 => 2, _ => 3 }; }", "UnreachablePattern"),
+    "pattern-unreachable": ("fn f(b:bool) { match b { false => 1, true => 2, _ => 3 }; }",
+                            "UnreachablePattern"),
+    "pattern-after-wildcard": ("enum E { A,B } fn f(e:E) { match e { _ => 1, E::A => 2 }; }",
+                               "UnreachablePattern"),
+    "arm-scope": ("enum E { A(i32), B } fn f(e:E) { match e { E::A(x) => x, E::B => x }; }",
+                  "UndeclaredVariable"),
+    "arm-immutable": ("enum E { A(i32) } fn f(e:E) { match e { E::A(x) => x = 3 } }",
+                      "AssignImmutable"),
+    "arm-escape": ("enum E { A(i32) } fn f(e:E) -> &i32 { match e { E::A(x) => &x } }",
+                   "DanglingReference"),
+    "payload-escape": ("enum E { A(&i32) } fn f() -> E { let x = 2; E::A(&x) }", "DanglingReference"),
+    "arm-borrow": ("enum E { A(i32) } fn f(e:E) { match e { E::A(mut x) => "
+                   "{ let r = &x; x = 2; *r; } } }", "BorrowConflict"),
+    "arm-exclusive": ("fn f(b:bool, mut x:i32) -> i32 { let r = match b { true => &mut x, "
+                      "false => &mut x }; *r }", None),
+    "arm-break-types": ("fn f(b:bool) { loop { match b { true => break 1, _ => break false } } }",
+                        "BreakTypeMismatch"),
+    "nested-arm-loan": ("enum E { A(&i32) } fn f(mut x:i32) -> i32 { "
+                        "let p = match E::A(&x) { E::A(r) => match E::A(r) { E::A(s) => s } }; "
+                        "x=2; *p }", "BorrowConflict"),
+    "arm-result-loan": ("enum E { A(&i32) } fn f(mut x:i32) -> i32 { "
+                        "let p = match E::A(&x) { E::A(r) => r }; x = 2; *p }", "BorrowConflict"),
+    "arm-result-local": ("enum E { A(&i32) } fn f(x:i32) -> &i32 { "
+                         "match E::A(&x) { E::A(r) => r } }", "DanglingReference"),
+    "arm-result-forward": ("enum E { A(&i32) } fn f(e:E) -> &i32 { "
+                           "match e { E::A(r) => r } }", None),
+    "arm-read-before-init": ("fn f(b:bool) { let x:i32; match b { true => x = 1, false => { x; } } }",
+                             "UninitializedVariable"),
+    "arm-partial-init": ("fn f(b:bool) -> i32 { let x:i32; match b { true => x = 1, false => () } x }",
+                         "UninitializedVariable"),
+    "arm-complete-init": ("fn f(b:bool) -> i32 { let x:i32; match b { true => x = 1, false => x = 2 } x }",
+                          None),
+    "arm-skip-init": ("fn f(b:bool) -> i32 { let x:i32; match b { true => return 1, _ => x = 2 } x }",
+                      None),
+    "arm-nested-break": ("fn f(b:bool) -> i32 { loop { break match b { "
+                         "true => break 1, false => break 2 } } }", None),
+    "arm-break-operand": ("fn f(b:bool) -> i32 { loop { let n = 2 + match b { "
+                          "true => break false, false => 1 }; break n; } }", "BreakTypeMismatch"),
+    "arm-returns": ("fn f(b:bool) -> i32 { match b { true => return 1, false => { return 2; } } }", None),
+    "for-struct": ("struct S { x:i32 } fn f(a:[S;2]) -> i32 { let mut n = 0; "
+                   "for v in a { n = n + v.x; } n }", None),
+    "constant-index": ("fn f(a:[i32;2]) -> i32 { a[1] }", None),
+    "dynamic-index": ("fn f(a:[i32;2],i:i32) -> i32 { a[i] }", None),
     "duplicate-function": ("fn f() {} fn f() {}", "DuplicateFunction"),
     "duplicate-signature-change": ("fn f() {} fn f(x: i32) -> i32 { x }", "DuplicateFunction"),
     "duplicate-before-body": ("fn f() { missing(); } fn f() {}", "DuplicateFunction"),
@@ -228,6 +328,11 @@ def run(source, mode, error, opt="", expected=None):
             if result.stderr.count(diagnostic) != count:
                 print(f"FAIL {name} expected {count} occurrences of {diagnostic}")
                 ok = False
+        if data and mode == "--asm" and source.stem in ("for-struct", "constant-index", "dynamic-index"):
+            for op in (b"bltu", b"ebreak"):
+                if (op in data) != (source.stem == "dynamic-index"):
+                    print(f"FAIL {name} unexpected bounds code for {op!r}")
+                    ok = False
         if data and mode == "--ir" and not opt and source.stem in LOOP_IR:
             if not re.search(LOOP_IR[source.stem], data, re.DOTALL):
                 print(f"FAIL {name} missing loop snapshot")

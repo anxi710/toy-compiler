@@ -88,7 +88,9 @@ Lexer::matchThroughDFA(const std::string &view)
     case '[': token = {TokenType::LBRACK,    "["}; break;
     case ']': token = {TokenType::RBRACK,    "]"}; break;
     case ';': token = {TokenType::SEMICOLON, ";"}; break;
-    case ':': token = {TokenType::COLON,     ":"}; break;
+    case ':':
+      token = schar == ':' ? Token{TokenType::COLONCOLON, "::"} : Token{TokenType::COLON, ":"};
+      break;
     case ',': token = {TokenType::COMMA,     ","}; break;
     case '+': token = {TokenType::PLUS,      "+"}; break;
     case '*': token = {TokenType::MUL,       "*"}; break;
@@ -109,6 +111,8 @@ Lexer::matchThroughDFA(const std::string &view)
     case '=':
       if (schar == '=') {
         token = {TokenType::EQ, "=="};
+      } else if (schar == '>') {
+        token = {TokenType::FAT_ARROW, "=>"};
       } else {
         token = {TokenType::ASSIGN, "="};
       }

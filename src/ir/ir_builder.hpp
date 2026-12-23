@@ -47,6 +47,8 @@ public:
   void visit(ast::CmpExpr&);
   void visit(ast::AriExpr&);
   void visit(ast::ArrElems&);
+  void visit(ast::NamedExpr&);
+  void visit(ast::MatchExpr&);
   void visit(ast::TupElems&);
   void visit(ast::Number&);
   static void visit(ast::BracketExpr&);
@@ -61,6 +63,7 @@ public:
 
 private:
   sem::SemanticContext &ctx;
+  unsigned nextMatchLabel = 0;
   unsigned nextLogicalLabel = 0;
 };
 

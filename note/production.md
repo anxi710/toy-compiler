@@ -169,12 +169,16 @@
 
 - InnerVarDecl -> ("mut")? "\<ID\>"
 
-- Type -> "i32" | "bool" | ArrayType | "()" | TupleType | "&" ("mut")? Type
+- Type -> "i32" | "bool" | "\<ID\>" | ArrayType | "()" | TupleType | "&" ("mut")? Type
 - ArrayType -> "[" Type ";" "\<NUM\>" "]"
 - TupleType -> "(" Type "," TypeList ")"
 - TypeList -> $\epsilon$ | Type ("," Type)*
 
-- Prog -> (FuncDecl)*
+- Prog -> (FuncDecl | StructDecl | EnumDecl)*
+- StructDecl -> "struct" ID "{" (Field ("," Field)* ","?)? "}"
+- Field -> ID ":" Type
+- EnumDecl -> "enum" ID "{" Variant ("," Variant)* ","? "}"
+- Variant -> ID ("(" Type ("," Type)* ","? ")")?
 
 - FuncDecl -> FuncHeaderDecl StmtBlockExpr
 
@@ -192,27 +196,39 @@
 
 - ExprStmt -> Expr ( ";" )?
 
-- Expr -> RetExpr | BreakExpr | ContinueExpr | AssignExpr | CmpExpr | IfExpr | LoopExpr | WhileLoopExpr | ForLoopExpr | StmtBlockExpr
+- Expr -> RetExpr | BreakExpr | ContinueExpr | AssignExpr | OrExpr | IfExpr | LoopExpr | WhileLoopExpr | ForLoopExpr | StmtBlockExpr
 
 - AssignExpr -> AssignElem "=" Expr
-- AssignElem -> Variable | ArrayAccess | TupleAccess | "*" Factor
+- AssignElem -> Variable | ArrayAccess | TupleAccess | FieldAccess | "*" Factor
 - ArrayAccess -> Value "[" Expr "]"
 - TupleAccess -> Value "." "\<NUM\>"
-- Value -> BracketExpr | CallExpr | Variable
+- FieldAccess -> Value "." ID
+- Value -> BracketExpr | CallExpr | Variable | ArrayElems | TupleElems | StructExpr | VariantExpr | MatchExpr | ArrayAccess | TupleAccess | FieldAccess
+- StructExpr -> ID "{" (Init ("," Init)* ","?)? "}"
+- Init -> ID ":" Expr
+- VariantExpr -> ID "::" ID ("(" Expr ("," Expr)* ","? ")")?
+- MatchExpr -> "match" Expr "{" Arm ("," Arm)* ","? "}"
+- Arm -> Pattern "=>" Expr
+- Pattern -> ID "::" ID ("(" Binding ("," Binding)* ","? ")")? | "_" | "-"? NUM | "true" | "false"
+- Binding -> ("mut")? ID | "_"
+
+块形式的分支体 `{ ... }` 后可省略逗号。每个分支单独绑定变量，`_` 不绑定。枚举和布尔值须逐项覆盖或使用 `_`，整数须使用 `_`。
+
 - Variable -> "\<ID\>"
 - CallExpr -> "\<ID\>" "(" ArgList ")"
 - ArgList -> Expr ("," Expr)* | $\epsilon$
 
-- CmpExpr -> (CmpExpr ["<" | "<=" | ">" | ">=" | "==" | "!="])* AddExpr
-- AddExpr -> (AddExpr [+ | -])* MulExpr
-- MulExpr -> (MulExpr [\* | /])* Factor
-
-- Factor -> Element | ArrayElems | TupleElems | "&" ("mut")? Factor | "*" Factor
+- OrExpr -> AndExpr ("||" AndExpr)*
+- AndExpr -> CmpExpr ("&&" CmpExpr)*
+- CmpExpr -> AddExpr (("<" | "<=" | ">" | ">=" | "==" | "!=") AddExpr)*
+- AddExpr -> MulExpr (("+" | "-") MulExpr)*
+- MulExpr -> Factor (("\*" | "/" | "%") Factor)*
+- Factor -> Element | "&" ("mut")? Factor | ("\*" | "-" | "!") Factor
 - ArrayElems -> "[" (Expr)? ("," Expr)* "]"
 - TupleElems -> "(" (Expr "," TupleElem)? ")"
 - TupleElem -> $\epsilon$ | Expr ("," Expr)*
 
-- Element -> "\<NUM\>" | AssignElem | Value
+- Element -> "\<NUM\>" | "true" | "false" | Value
 
 - BracketExpr -> "(" Expr ")"
 
@@ -227,13 +243,13 @@
 - Interval -> Expr ".." Expr
 - IterableVal -> Expr
 
-- BreakStmt -> "break" (Expr)? ";"
-- Continue -> "continue" ";"
+- BreakExpr -> "break" (Expr)?
+- ContinueExpr -> "continue"
 
 ## 实现说明
 
-- 6.2 的借用和解引用可嵌套，支持 `(*r).0`、`(*r)[i]` 等可赋值位置。按词法作用域检查借用冲突和悬垂引用。取址、解引用读取和写入分别使用 `ADDR`、`LOAD`、`STORE`。
+- 6.2 的借用和解引用可嵌套，支持 `(*r).0`、`(*r)[i]` 等可赋值位置。支持共享再借用和部分局部引用的最后使用分析。取址、解引用读取和写入分别使用 `ADDR`、`LOAD`、`STORE`。
 - 两个 `bool` 值只支持 `==` 和 `!=` 比较。`for` 遍历数组时按元素类型绑定循环变量，包括布尔值、数组、元组和引用。
 - IR 默认不优化（`-O0`）。`-O`、`-O1` 或 `--opt` 启用常量折叠、传播和死代码消除。后端依据控制流图（CFG）和活跃变量分析进行线性扫描寄存器分配。
-- RV64 前 8 个参数槽使用 `a0` 至 `a7`，其余走栈。所有数组和元组返回值均使用 `a0` 中的隐藏结果指针（`sret`）。这与 LP64 C 的小聚合寄存器返回约定不同，C 包装函数须显式传入首个指针参数。
+- RV64 LP64 前 8 个参数槽使用 `a0` 至 `a7`，其余走栈。至多 16 字节的聚合返回值使用 `a0` 或 `a0`、`a1`。更大的聚合值按地址传递，返回时使用隐藏结果指针（`sret`）。
 - `make test` 检查编译结果和诊断。`make test-rv64` 用可用的 Unicorn 和 QEMU 执行默认及 `-O` 生成的代码，缺少工具时跳过。

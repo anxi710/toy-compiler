@@ -21,6 +21,8 @@ my @nodes = (
     "TupAcc",
     "Number",
     "ArrElems",
+    "NamedExpr",
+    "MatchExpr",
     "TupElems",
     "AssignExpr",
     "CmpExpr",

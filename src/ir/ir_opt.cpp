@@ -388,7 +388,7 @@ pure(IROp op)
 }
 
 // First solve liveness across back edges. Only the final walk deletes defs
-// and skips their inputs. INDEX and DOT always retain their bounds checks.
+// and skips their inputs. Keep INDEX (including its loop proof) and DOT intact.
 Values
 walkBackward(Code &code, const Block &block, const Values &places, bool eliminate)
 {

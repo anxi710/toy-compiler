@@ -10,6 +10,7 @@ namespace cg {
 bool isRef(const type::TypePtr &type);
 bool isAggregate(const type::TypePtr &type);
 int layoutAlign(const type::TypePtr &type);
+int payloadOffset(const type::TypePtr &type);
 int fieldOffset(const type::TypePtr &tuple, int index);
 int layoutSize(const type::TypePtr &type);
 bool byReference(const type::TypePtr &type);

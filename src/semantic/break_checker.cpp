@@ -58,18 +58,16 @@ BreakChecker::visit(ast::RetExpr &rexpr)
 void
 BreakChecker::visit(ast::BreakExpr &bexpr)
 {
+  if (bexpr.value) {
+    (*bexpr.value)->accept(*this);
+    if ((*bexpr.value)->type.type == type::TypeFactory::ANY_TYPE) return;
+  }
   has_break = true;
 
   if (bexpr.value.has_value()) {
     // break Expr
     if (type == type::TypeFactory::UNKNOWN_TYPE) {
-      // 第一次检查到 break 表达式时，设置期望类型
-      if (bexpr.value.value()->type.type == type::TypeFactory::ANY_TYPE) {
-        // 不能让 ANY_TYPE 通过类型推断暴露出去！
-        type = type::TypeFactory::UNIT_TYPE;
-      } else {
-        type = bexpr.value.value()->type.type;
-      }
+      type = bexpr.value.value()->type.type;
     } else if (type != bexpr.value.value()->type.type) {
       // 检查是否和期望类型一致
       reporter.report(
@@ -118,8 +116,16 @@ BreakChecker::visit(ast::BracketExpr &bexpr)
 }
 
 void
+BreakChecker::visit(ast::MatchExpr &expr)
+{
+  expr.scrutinee->accept(*this);
+  for (auto &arm : expr.arms) arm.body->accept(*this);
+}
+
+void
 BreakChecker::visit(ast::IfExpr &iexpr)
 {
+  iexpr.cond->accept(*this);
   iexpr.body->accept(*this);
   for (const auto &eclause : iexpr.elses) {
     eclause->accept(*this);
@@ -129,6 +135,7 @@ BreakChecker::visit(ast::IfExpr &iexpr)
 void
 BreakChecker::visit(ast::ElseClause &eclause)
 {
+  if (eclause.cond) (*eclause.cond)->accept(*this);
   eclause.body->accept(*this);
 }
 

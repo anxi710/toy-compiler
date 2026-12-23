@@ -34,6 +34,8 @@
   _(TupAcc) \
   _(Number) \
   _(ArrElems) \
+  _(NamedExpr) \
+  _(MatchExpr) \
   _(TupElems) \
   _(RetExpr) \
   _(VarDeclStmt) \

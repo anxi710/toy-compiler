@@ -30,7 +30,8 @@ ReturnChecker::visit(ast::ExprStmt &estmt)
 void
 ReturnChecker::visit(ast::RetExpr &rexpr)
 {
-  has_ret = true;
+  if (rexpr.retval) (*rexpr.retval)->accept(*this);
+  if (!jumps) has_ret = true;
 }
 
 void
@@ -55,6 +56,23 @@ ReturnChecker::visit(ast::BracketExpr &bexpr)
   if (bexpr.expr.has_value()) {
     bexpr.expr.value()->accept(*this);
   }
+}
+
+void
+ReturnChecker::visit(ast::MatchExpr &expr)
+{
+  expr.scrutinee->accept(*this);
+  if (stops()) return;
+  bool allStop = true;
+  has_ret = true;
+  for (auto &arm : expr.arms) {
+    ReturnChecker branch;
+    arm.body->accept(branch);
+    may_break |= branch.may_break;
+    has_ret &= branch.has_ret;
+    allStop &= branch.stops();
+  }
+  jumps = allStop && !has_ret;
 }
 
 void

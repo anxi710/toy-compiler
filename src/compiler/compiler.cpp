@@ -65,7 +65,7 @@ finishOutput(std::ofstream &out, const std::string &filename)
 bool
 Compiler::generateIR(const std::string &file, bool print, bool optimize)
 {
-  // 一遍扫描、语法制导地生成中间代码
+  // 先收集类型和函数签名，再解析函数体并生成中间代码
   if (!ast_root && !reporter->hasErrs()) {
     ast_root = parser->parseProgram();
   }

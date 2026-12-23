@@ -44,6 +44,17 @@ enum class ParErrType : std::uint8_t {
   _(NON_COMPUTABLE_TYPES, "Non-ComputableTypes", "左值和右值的类型不可进行算术运算") \
   _(RETTYPE_MISMATCH, "FuncReturnMismatch", "函数返回值类型不匹配") \
   _(CALL_UNDECLARED_FUNC, "UndefinedFunction", "函数未定义") \
+  _(DUPLICATE_TYPE, "DuplicateType", "类型重复定义") \
+  _(UNKNOWN_TYPE, "UnknownType", "类型未定义") \
+  _(RECURSIVE_TYPE, "RecursiveType", "类型按值递归包含自身") \
+  _(DUPLICATE_FIELD, "DuplicateField", "字段重复") \
+  _(MISSING_FIELD, "MissingField", "缺少字段") \
+  _(UNKNOWN_FIELD, "UnknownField", "字段未定义") \
+  _(DUPLICATE_VARIANT, "DuplicateVariant", "枚举成员重复") \
+  _(UNKNOWN_VARIANT, "UnknownVariant", "枚举成员未定义") \
+  _(DUPLICATE_BINDING, "DuplicateBinding", "模式绑定重复") \
+  _(UNREACHABLE_PATTERN, "UnreachablePattern", "无法匹配的模式") \
+  _(NON_EXHAUSTIVE_MATCH, "NonExhaustiveMatch", "匹配未覆盖所有情况") \
   _(DUPLICATE_FUNC, "DuplicateFunction", "函数重复定义") \
   _(ARG_CNT_MISMATCH, "ArgMismatch", "函数参数个数不匹配") \
   _(ARG_TYPE_MISMATCH, "ArgTypeMismatch", "函数参数类型不匹配") \
